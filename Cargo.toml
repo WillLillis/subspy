@@ -58,7 +58,7 @@ git2.workspace = true
 indicatif = "0.18.3"
 log.workspace = true
 memchr = "2"
-notify = "=9.0.0-rc.5"
+notify = "9.0.0"
 rayon = "1.10"
 rmcp = { version = "3.11", default-features = false, features = [
     "server",

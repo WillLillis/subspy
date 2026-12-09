@@ -202,17 +202,7 @@ impl WatchServer {
             .watcher
             .watch(watch_path, notify::RecursiveMode::Recursive)
         {
-            Err(error)
-                if matches!(&error.kind, notify::ErrorKind::PathNotFound)
-                    // TODO: See if notify will accept a change to its Windows backend to
-                    // propagate `std::fs::metadata`'s `std::io::Error` via `notify::Error::io_watch`
-                    // from `std::io::ErrorKind::NotFound` to `notify::ErrorKind::PathNotFound`.
-                    || matches!(
-                        &error.kind,
-                        notify::ErrorKind::Generic(message)
-                            if message == "Input watch path is neither a file nor a directory."
-                    ) =>
-            {
+            Err(error) if matches!(&error.kind, notify::ErrorKind::PathNotFound) => {
                 wtrace!(|s| WatchUnregistered {
                     path: s.intern_path(watch_path)
                 });
