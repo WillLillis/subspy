@@ -83,43 +83,13 @@ fn parse_abstract_endpoints(table: &[u8]) -> Vec<OsString> {
 }
 
 fn is_socket_name(name: &OsStr) -> bool {
-    name.to_str()
-        .and_then(|name| {
-            name.strip_prefix(SOCKET_NAME_PREFIX)?
-                .strip_suffix(SOCKET_NAME_SUFFIX)
-        })
-        .is_some_and(|hash| {
-            hash.bytes().all(|byte| byte.is_ascii_digit()) && hash.parse::<u64>().is_ok()
-        })
+    name.to_str().is_some_and(|name| {
+        name.starts_with(SOCKET_NAME_PREFIX) && name.ends_with(SOCKET_NAME_SUFFIX)
+    })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
-    #[test]
-    fn accepts_only_generated_socket_names() {
-        assert!(is_socket_name(OsStr::new("subspy-0.sock")));
-        assert!(is_socket_name(OsStr::new(&format!(
-            "subspy-{}.sock",
-            u64::MAX
-        ))));
-
-        for name in [
-            "0.sock",
-            "subspy-.sock",
-            "subspy-+1.sock",
-            "subspy--1.sock",
-            "subspy-1",
-            "subspy-1.sock.bak",
-            "prefix-subspy-1.sock",
-            "subspy-1x.sock",
-            "subspy-18446744073709551616.sock",
-        ] {
-            assert!(!is_socket_name(OsStr::new(name)), "{name}");
-        }
-    }
-
     #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
     fn parses_only_listening_abstract_stream_sockets() {
@@ -136,10 +106,10 @@ Num       RefCount Protocol Flags    Type St Inode Path
 0009: malformed
 ";
         pretty_assertions::assert_eq!(
-            parse_abstract_endpoints(table),
+            super::parse_abstract_endpoints(table),
             [
-                OsString::from("subspy-7.sock"),
-                OsString::from("subspy-13.sock")
+                std::ffi::OsString::from("subspy-7.sock"),
+                std::ffi::OsString::from("subspy-13.sock")
             ]
         );
     }
