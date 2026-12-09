@@ -55,7 +55,7 @@ The project can also be built and installed from source:
 Builds from source include `subspy-mcp` by default. Add `--no-default-features` to either `cargo install` command to
 leave it out and skip compiling its dependencies.
 
-The project's current Minimum Supported Rust Version (MSRV) is 1.88.0.
+The project's current Minimum Supported Rust Version (MSRV) is 1.91.0.
 
 ### Usage
 
