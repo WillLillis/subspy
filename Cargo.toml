@@ -56,7 +56,6 @@ etcetera.workspace = true
 flexi_logger.workspace = true
 git2.workspace = true
 indicatif = "0.18.3"
-interprocess = "2.2.3"
 log.workspace = true
 memchr = "2"
 notify = "=9.0.0-rc.5"
@@ -85,6 +84,9 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_SystemServices",
     "Win32_System_Threading",
 ] }
+
+[target.'cfg(not(target_os = "windows"))'.dependencies]
+interprocess = "2.2.3"
 
 [dev-dependencies]
 pretty_assertions = "1"
