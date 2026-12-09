@@ -34,12 +34,14 @@ use rustc_hash::FxHashMap;
 use interprocess::local_socket::traits::ListenerExt as _;
 use log::error;
 
+#[cfg(target_os = "windows")]
+use crate::connection::cleanup_socket;
 use crate::{
     DOT_GITMODULES, StatusSummary,
     bitset::BitSet,
     connection::{
-        IpcStream, cleanup_socket, create_listener, ipc_connect, ipc_socket_path,
-        protocol::SHUTDOWN_ACK, watch_server::trace::wtrace, write_full_message_fixed,
+        IpcStream, create_listener, ipc_connect, ipc_socket_path, protocol::SHUTDOWN_ACK,
+        watch_server::trace::wtrace, write_full_message_fixed,
     },
     git::{path::GitPath, substatus},
     watch::WatchResult,
@@ -544,11 +546,17 @@ pub fn watch(root_dir: &Path, display_progress: bool) -> WatchResult<()> {
     // Stop the listener thread: set the flag, then connect once to wake its
     // parked `accept` so it observes the flag and returns, and join it.
     listener_shutdown.store(true, Ordering::Release);
-    let _ = ipc_connect(&ipc_socket_path(root_dir));
-    let _ = listener_handle.join();
+    match ipc_connect(&ipc_socket_path(root_dir)) {
+        Ok(_) => {
+            let _ = listener_handle.join();
+            // Unix listeners remove their socket file, if any, when dropped.
+            #[cfg(target_os = "windows")]
+            cleanup_socket(root_dir);
+        }
+        // The listener may still be parked in `accept`, where joining would
+        // hang. Leave the socket file alone too.
+        Err(e) => error!("Failed to wake listener thread for shutdown: {e}"),
+    }
 
-    // Clean up the socket after the listener thread exits. `create_listener`
-    // removes any stale socket left by a crash on the next startup.
-    cleanup_socket(root_dir);
     result
 }

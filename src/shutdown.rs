@@ -27,12 +27,14 @@ pub enum ShutdownError {
     Stop(#[from] StopError),
 }
 
-/// How [`stop_endpoint`] stopped the server at an endpoint.
+/// How [`stop_endpoint`] handled an endpoint.
 enum Stopped {
     /// The server acknowledged the shutdown request.
     ShutDown,
     /// Nothing listened on the socket file, so it was removed.
     StaleSocketRemoved,
+    /// No server was running. Holds the connect error.
+    NotRunning(std::io::Error),
     /// The server did not acknowledge the shutdown request, so its process was
     /// terminated.
     Terminated { pid: Pid },
@@ -64,8 +66,7 @@ pub enum StopError {
 /// Returns `Err` if the server cannot be reached or stopped.
 pub fn shutdown(root_path: &Path) -> ShutdownResult<()> {
     let endpoint = ipc_socket_path(root_path);
-    let conn = ipc_connect(&endpoint).map_err(IpcError::from)?;
-    match stop_connected_endpoint(&endpoint, conn)? {
+    match stop_endpoint(&endpoint)? {
         Stopped::ShutDown => println!(
             "Successfully shutdown watch server for {}",
             root_path.display()
@@ -74,7 +75,8 @@ pub fn shutdown(root_path: &Path) -> ShutdownResult<()> {
             "Terminated watch server (pid {pid}) for {}",
             root_path.display()
         ),
-        Stopped::StaleSocketRemoved => unreachable!(),
+        Stopped::StaleSocketRemoved => println!("Removed stale socket for {}", root_path.display()),
+        Stopped::NotRunning(error) => Err(StopError::Connect(error))?,
     }
     Ok(())
 }
@@ -97,6 +99,7 @@ pub fn shutdown_all() -> ShutdownResult<()> {
         match stop_endpoint(endpoint) {
             Ok(Stopped::ShutDown) => println!("Successfully shutdown watch server at {name}"),
             Ok(Stopped::StaleSocketRemoved) => println!("Removed stale socket {name}"),
+            Ok(Stopped::NotRunning(_)) => println!("Watch server at {name} already stopped"),
             Ok(Stopped::Terminated { pid }) => {
                 println!("Terminated watch server (pid {pid}) at {name}");
             }
@@ -124,9 +127,11 @@ pub fn shutdown_all() -> ShutdownResult<()> {
 fn stop_endpoint(endpoint: &OsStr) -> Result<Stopped, StopError> {
     let conn = match ipc_connect(endpoint) {
         Ok(conn) => conn,
-        Err(error) if uses_filesystem_sockets() && server_not_started(&error) => {
-            remove_socket(endpoint)?;
-            return Ok(Stopped::StaleSocketRemoved);
+        Err(error) if server_not_started(&error) => {
+            if uses_filesystem_sockets() && remove_socket(endpoint)? {
+                return Ok(Stopped::StaleSocketRemoved);
+            }
+            return Ok(Stopped::NotRunning(error));
         }
         Err(error) => return Err(StopError::Connect(error)),
     };
@@ -165,12 +170,11 @@ fn stop_connected_endpoint(endpoint: &OsStr, conn: IpcStream) -> Result<Stopped,
     Ok(Stopped::Terminated { pid })
 }
 
-/// Removes the socket file at `endpoint`. One that is already gone counts as
-/// removed.
-fn remove_socket(endpoint: &OsStr) -> Result<(), StopError> {
+/// Removes the socket file at `endpoint`, returning whether it existed.
+fn remove_socket(endpoint: &OsStr) -> Result<bool, StopError> {
     match std::fs::remove_file(endpoint) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(StopError::RemoveSocket(error)),
     }
 }
