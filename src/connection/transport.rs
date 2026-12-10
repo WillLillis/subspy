@@ -216,7 +216,7 @@ where
 ///
 /// # Errors
 ///
-/// Returns `std::io::Error` if reading fails or the timeout elapses.
+/// Returns [`std::io::Error`] if reading fails or the timeout elapses.
 pub fn read_full_message(
     conn: &mut BufReader<IpcStream>,
     buffer: &mut Vec<u8>,
@@ -227,20 +227,7 @@ pub fn read_full_message(
         conn.read_exact(&mut len_buf)?;
         u32::from_le_bytes(len_buf) as usize
     };
-    // SAFETY: `read_exact` will fill exactly `msg_len` bytes, so there's no
-    // risk of reading uninitialized memory. We set the length first so
-    // `read_exact` can write directly into the buffer without a redundant
-    // zero-fill from `resize`.
-    #[expect(
-        clippy::uninit_vec,
-        reason = "read_exact fills the buffer before it's read"
-    )]
-    {
-        buffer.reserve(msg_len);
-        unsafe {
-            buffer.set_len(msg_len);
-        };
-    }
+    buffer.resize(msg_len, 0);
     conn.read_exact(buffer)
 }
 
