@@ -7,10 +7,9 @@ use std::sync::{
     atomic::{AtomicU32, Ordering},
 };
 
-use bincode::{BorrowDecode, Encode};
 use rustc_hash::FxHashMap;
 
-#[derive(Debug, Clone, Copy, Encode, BorrowDecode)]
+#[derive(Debug, Clone, Copy)]
 pub(super) struct ProgressUpdate {
     pub(super) curr: u32,
     pub(super) total: u32,

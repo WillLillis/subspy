@@ -13,7 +13,7 @@ use thiserror::Error;
 use crate::{
     StatusSummary,
     connection::{
-        BINCODE_CFG, ClientMessage, ClientRequest, ServerMessage, ipc_connect, ipc_socket_path,
+        ClientMessage, ClientRequest, ServerMessage, Wire as _, ipc_connect, ipc_socket_path,
         read_full_message, server_not_started, set_recv_timeout, write_full_message_fixed,
     },
     git::path::GitPath,
@@ -132,9 +132,7 @@ fn try_get_statuses(
     let mut conn = BufReader::new(conn);
 
     let req = ClientRequest::new(ClientMessage::Status(std::process::id()));
-    let mut req_msg = [0; 9];
-    let req_msg_len = bincode::encode_into_slice(&req, &mut req_msg, BINCODE_CFG).ok()?;
-    write_full_message_fixed(&mut conn, &req_msg[..req_msg_len]).ok()?;
+    write_full_message_fixed(&mut conn, &req).ok()?;
 
     // Set the socket timeout once to avoid a `setsockopt` syscall per read. The
     // deadline check prevents another read after the budget expires, so only the
@@ -148,8 +146,7 @@ fn try_get_statuses(
             break None;
         }
         read_full_message(&mut conn, &mut buffer).ok()?;
-        let (resp_msg, _): (ServerMessage, usize) =
-            bincode::borrow_decode_from_slice(&buffer, BINCODE_CFG).ok()?;
+        let resp_msg: ServerMessage = ServerMessage::from_bytes(&buffer).ok()?;
         match resp_msg {
             ServerMessage::Status { statuses, total } => {
                 break Some((statuses, total as usize));

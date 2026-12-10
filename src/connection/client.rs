@@ -12,9 +12,8 @@ use indicatif::{ProgressBar, ProgressStyle};
 use crate::{
     StatusSummary,
     connection::{
-        BINCODE_CFG, ClientMessage, ClientRequest, DebugState, IPC_VERSION, IpcError, IpcResult,
-        IpcStream, ServerMessage, VersionMismatchError, ipc_connect, ipc_socket_path,
-        protocol::{DEBUG_REQUEST, SHUTDOWN_REQUEST},
+        ClientMessage, ClientRequest, DebugState, IPC_VERSION, IpcError, IpcResult, IpcStream,
+        ServerMessage, VersionMismatchError, Wire as _, ipc_connect, ipc_socket_path,
         read_full_message, read_full_message_fixed, server_not_started, write_full_message_fixed,
     },
     create_progress_bar,
@@ -26,7 +25,7 @@ use crate::{
 ///
 /// # Errors
 ///
-/// Returns `Err` if client-server communication or bincode encoding fails or an
+/// Returns `Err` if client-server communication or decoding fails or an
 /// unexpected message is received, and [`IpcError::IndexingFailed`] when the
 /// server's indexing pass fails.
 pub fn request_reindex(root_path: &Path, display_progress: bool) -> IpcResult<()> {
@@ -35,31 +34,19 @@ pub fn request_reindex(root_path: &Path, display_progress: bool) -> IpcResult<()
     let mut conn = BufReader::new(conn);
     let client_pid = std::process::id();
     let req = ClientRequest::new(ClientMessage::Reindex { pid: client_pid });
-    // 1 byte version + 4 byte variant index + 4 byte u32 pid (fixint)
-    let mut msg = [0; 9];
-    let msg_len = bincode::encode_into_slice(&req, &mut msg, BINCODE_CFG)?;
-    write_full_message_fixed(&mut conn, &msg[..msg_len])?;
+    write_full_message_fixed(&mut conn, &req)?;
 
     let mut progress_bar = None;
-    // Indexing { u32, u32 } = 12 bytes fixint, so use a stack buffer.
-    let mut buffer = [0u8; 12];
-    // TODO: This would be better as a `try` block if that's ever stabilized
     let result = loop {
-        let msg_len = match read_full_message_fixed(&mut conn, &mut buffer) {
-            Ok(n) => n,
-            Err(e) => break Err(e),
-        };
-        match bincode::borrow_decode_from_slice::<ServerMessage, _>(&buffer[..msg_len], BINCODE_CFG)
-        {
-            Err(e) => break Err(e.into()),
-            Ok((ServerMessage::VersionMismatch { server_version }, _)) => {
+        match read_full_message_fixed(&mut conn) {
+            Ok(ServerMessage::VersionMismatch { server_version }) => {
                 break Err(VersionMismatchError {
                     client_version: IPC_VERSION,
                     server_version,
                 }
                 .into());
             }
-            Ok((ServerMessage::Indexing { curr, total }, _)) => {
+            Ok(ServerMessage::Indexing { curr, total }) => {
                 if display_progress {
                     let pb = progress_bar
                         .get_or_insert_with(|| create_progress_bar(0, "Reindexing in progress..."));
@@ -70,8 +57,9 @@ pub fn request_reindex(root_path: &Path, display_progress: bool) -> IpcResult<()
                     break Ok(());
                 }
             }
-            Ok((ServerMessage::IndexingFailed, _)) => break Err(IpcError::IndexingFailed),
-            Ok((other, _)) => break Err(IpcError::UnexpectedResponse(other)),
+            Ok(ServerMessage::IndexingFailed) => break Err(IpcError::IndexingFailed),
+            Ok(other) => break Err(IpcError::UnexpectedResponse(other)),
+            Err(e) => break Err(e),
         }
     };
 
@@ -90,18 +78,11 @@ pub fn request_reindex(root_path: &Path, display_progress: bool) -> IpcResult<()
 ///
 /// # Errors
 ///
-/// Returns `Err` if the exchange fails, or if encoding or decoding fails.
+/// Returns `Err` if the exchange fails or the response cannot be decoded.
 pub fn request_shutdown(conn: IpcStream) -> IpcResult<ServerMessage> {
     let mut conn = BufReader::new(conn);
-    write_full_message_fixed(&mut conn, &SHUTDOWN_REQUEST)?;
-
-    // VersionMismatch { u8 } = 5 bytes is the largest possible response.
-    let mut buffer = [0u8; 5];
-    let msg_len = read_full_message_fixed(&mut conn, &mut buffer)?;
-    let (resp, _): (ServerMessage, usize) =
-        bincode::borrow_decode_from_slice(&buffer[..msg_len], BINCODE_CFG)?;
-
-    Ok(resp)
+    write_full_message_fixed(&mut conn, &ClientRequest::new(ClientMessage::Shutdown))?;
+    read_full_message_fixed(&mut conn)
 }
 
 /// How long [`connect_to_server`] waits for a freshly-spawned daemon to
@@ -186,9 +167,7 @@ pub fn send_status_request(
 ) -> IpcResult<BufReader<IpcStream>> {
     let mut conn = connect_to_server(root_path, display_progress)?;
     let req = ClientRequest::new(ClientMessage::Status(std::process::id()));
-    let mut req_msg = [0; 9]; // 1 byte version + 4 byte variant index + 4 byte u32 pid (fixint)
-    let req_msg_len = bincode::encode_into_slice(&req, &mut req_msg, BINCODE_CFG)?;
-    write_full_message_fixed(&mut conn, &req_msg[..req_msg_len])?;
+    write_full_message_fixed(&mut conn, &req)?;
     Ok(conn)
 }
 
@@ -212,11 +191,10 @@ pub fn recv_status_response(
             break Err(e.into());
         }
 
-        let resp_msg =
-            match bincode::borrow_decode_from_slice::<ServerMessage, _>(&buffer, BINCODE_CFG) {
-                Ok((msg, _)) => msg,
-                Err(e) => break Err(e.into()),
-            };
+        let resp_msg = match ServerMessage::from_bytes(&buffer) {
+            Ok(msg) => msg,
+            Err(e) => break Err(e.into()),
+        };
         match resp_msg {
             ServerMessage::Status { statuses, total } => break Ok((statuses, total)),
             ServerMessage::Indexing { curr, total } => {
@@ -257,18 +235,17 @@ pub fn recv_status_response(
 ///
 /// # Errors
 ///
-/// Returns `Err` if client-server communication or bincode encoding/decoding fails
-/// or an unexpected message is received.
+/// Returns `Err` if client-server communication or decoding fails or an
+/// unexpected message is received.
 pub fn request_debug(root_path: &Path) -> IpcResult<DebugState> {
     let sock_path = ipc_socket_path(root_path);
     let conn = ipc_connect(&sock_path)?;
     let mut conn = BufReader::new(conn);
-    write_full_message_fixed(&mut conn, &DEBUG_REQUEST)?;
+    write_full_message_fixed(&mut conn, &ClientRequest::new(ClientMessage::Debug))?;
 
     let mut buffer = Vec::with_capacity(1024);
     read_full_message(&mut conn, &mut buffer)?;
-    let (resp, _): (ServerMessage, usize) =
-        bincode::borrow_decode_from_slice(&buffer, BINCODE_CFG)?;
+    let resp = ServerMessage::from_bytes(&buffer)?;
 
     match resp {
         ServerMessage::DebugInfo(state) => Ok(*state),

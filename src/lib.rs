@@ -5,7 +5,6 @@
 
 use std::borrow::Cow;
 
-use bincode::{BorrowDecode, Encode};
 use bitflags::bitflags;
 use indicatif::{ProgressBar, ProgressStyle};
 
@@ -81,7 +80,7 @@ impl RepoKind {
     }
 }
 
-#[derive(Clone, Copy, Eq, PartialEq, PartialOrd, Ord, Hash, Encode, BorrowDecode)]
+#[derive(Clone, Copy, Eq, PartialEq, PartialOrd, Ord, Hash)]
 pub struct StatusSummary(u8);
 
 impl std::fmt::Debug for StatusSummary {

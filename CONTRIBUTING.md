@@ -98,8 +98,9 @@ each with its own renderer. Long stands alone; short + porcelain v1 share an
 
 | File | Purpose |
 |---|---|
-| `mod.rs` | Spine: `IpcError`, `BINCODE_CFG` / `IPC_VERSION`, `VersionMismatchError`, the `try_lock` helpers, and grouped re-exports of `protocol` / `transport` so callers keep stable `connection::X` paths |
-| `protocol.rs` | IPC message types (`ClientRequest`, `ClientMessage`, `ServerMessage`, `DebugState`) and their wire-format stability tests |
+| `mod.rs` | Spine: `IpcError`, `IPC_VERSION`, `VersionMismatchError`, the `try_lock` helpers, and grouped re-exports of `protocol` / `wire` / `transport` so callers keep stable `connection::X` paths |
+| `protocol.rs` | IPC message types (`ClientRequest`, `ClientMessage`, `ServerMessage`, `DebugState`), their `Wire` impls and `DecodeError`, and the wire-format stability tests |
+| `wire.rs` | The wire format: the `Wire` trait, its `Sink` destinations, the `Malformed` error, and the encodings of plain values (integers, strings, `GitPath`, `StatusSummary`, `Option`, `Vec`, pairs) |
 | `transport.rs` | Platform-specific sockets (`IpcStream` / `IpcListener`, connect/listen/cleanup) and length-prefixed framing (`read_full_message`, `write_full_message_fixed`, `encode_and_write`) |
 | `discovery.rs` | Enumerates watch-server sockets for `subspy stop --all` (`/proc/net/unix` on Linux, temp-dir scan elsewhere) |
 | `progress.rs` | Progress-update vocabulary shared by the server and client handler (`ProgressUpdate`, `ProgressMap`, `ProgressSubscribers`, `broadcast_progress`) |
@@ -133,10 +134,12 @@ each with its own renderer. Long stands alone; short + porcelain v1 share an
 
 ## IPC Protocol
 
-Messages are length-prefixed bincode with fixint encoding:
+Messages are length-prefixed. Payloads use little-endian integers, `u64` lengths, and a
+0 or 1 byte before an `Option`'s value (`src/connection/wire.rs`). Message enums write a
+`u32` variant tag before their fields (`src/connection/protocol.rs`).
 
 ```
-[4-byte LE length][bincode payload]
+[4-byte LE length][payload]
 ```
 
 Every client message is wrapped in `ClientRequest { version: u8, message: ClientMessage }`.
