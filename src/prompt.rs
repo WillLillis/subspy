@@ -13,8 +13,8 @@ use thiserror::Error;
 use crate::{
     StatusSummary,
     connection::{
-        ClientMessage, ClientRequest, ServerMessage, Wire as _, ipc_connect, ipc_socket_path,
-        read_full_message, server_not_started, set_recv_timeout, write_full_message_fixed,
+        ClientMessage, ServerMessage, Wire as _, ipc_connect, ipc_socket_path, read_full_message,
+        server_not_started, set_recv_timeout, write_full_message_fixed,
     },
     git::path::GitPath,
     status::StatusSource,
@@ -131,8 +131,7 @@ fn try_get_statuses(
 
     let mut conn = BufReader::new(conn);
 
-    let req = ClientRequest::new(ClientMessage::Status(std::process::id()));
-    write_full_message_fixed(&mut conn, &req).ok()?;
+    write_full_message_fixed(&mut conn, &ClientMessage::Status(std::process::id())).ok()?;
 
     // Set the socket timeout once to avoid a `setsockopt` syscall per read. The
     // deadline check prevents another read after the budget expires, so only the

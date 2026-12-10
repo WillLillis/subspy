@@ -12,9 +12,9 @@ use indicatif::{ProgressBar, ProgressStyle};
 use crate::{
     StatusSummary,
     connection::{
-        ClientMessage, ClientRequest, DebugState, IPC_VERSION, IpcError, IpcResult, IpcStream,
-        ServerMessage, VersionMismatchError, Wire as _, ipc_connect, ipc_socket_path,
-        read_full_message, read_full_message_fixed, server_not_started, write_full_message_fixed,
+        ClientMessage, DebugState, IPC_VERSION, IpcError, IpcResult, IpcStream, ServerMessage,
+        VersionMismatchError, Wire as _, ipc_connect, ipc_socket_path, read_full_message,
+        read_full_message_fixed, server_not_started, write_full_message_fixed,
     },
     create_progress_bar,
     git::path::GitPath,
@@ -33,8 +33,7 @@ pub fn request_reindex(root_path: &Path, display_progress: bool) -> IpcResult<()
     let conn = ipc_connect(&sock_path)?;
     let mut conn = BufReader::new(conn);
     let client_pid = std::process::id();
-    let req = ClientRequest::new(ClientMessage::Reindex { pid: client_pid });
-    write_full_message_fixed(&mut conn, &req)?;
+    write_full_message_fixed(&mut conn, &ClientMessage::Reindex { pid: client_pid })?;
 
     let mut progress_bar = None;
     let result = loop {
@@ -81,7 +80,7 @@ pub fn request_reindex(root_path: &Path, display_progress: bool) -> IpcResult<()
 /// Returns `Err` if the exchange fails or the response cannot be decoded.
 pub fn request_shutdown(conn: IpcStream) -> IpcResult<ServerMessage> {
     let mut conn = BufReader::new(conn);
-    write_full_message_fixed(&mut conn, &ClientRequest::new(ClientMessage::Shutdown))?;
+    write_full_message_fixed(&mut conn, &ClientMessage::Shutdown)?;
     read_full_message_fixed(&mut conn)
 }
 
@@ -166,8 +165,7 @@ pub fn send_status_request(
     display_progress: bool,
 ) -> IpcResult<BufReader<IpcStream>> {
     let mut conn = connect_to_server(root_path, display_progress)?;
-    let req = ClientRequest::new(ClientMessage::Status(std::process::id()));
-    write_full_message_fixed(&mut conn, &req)?;
+    write_full_message_fixed(&mut conn, &ClientMessage::Status(std::process::id()))?;
     Ok(conn)
 }
 
@@ -241,7 +239,7 @@ pub fn request_debug(root_path: &Path) -> IpcResult<DebugState> {
     let sock_path = ipc_socket_path(root_path);
     let conn = ipc_connect(&sock_path)?;
     let mut conn = BufReader::new(conn);
-    write_full_message_fixed(&mut conn, &ClientRequest::new(ClientMessage::Debug))?;
+    write_full_message_fixed(&mut conn, &ClientMessage::Debug)?;
 
     let mut buffer = Vec::with_capacity(1024);
     read_full_message(&mut conn, &mut buffer)?;
