@@ -1,4 +1,4 @@
-//! The IPC wire format: little-endian integers, `u64` lengths, and a 0 or 1
+//! The IPC wire format: little-endian integers, `u32` lengths, and a 0 or 1
 //! byte before an `Option`'s value.
 
 use thiserror::Error;
@@ -6,7 +6,7 @@ use thiserror::Error;
 use crate::{StatusSummary, git::path::GitPath};
 
 /// Bytes that are not a valid encoding.
-#[derive(Debug, Error)]
+#[derive(Debug, Error, PartialEq, Eq, Clone, Copy)]
 #[error("malformed IPC message")]
 pub struct Malformed;
 
@@ -85,11 +85,12 @@ impl Wire for u32 {
 }
 
 fn encode_len(len: usize, out: &mut impl Sink) {
-    out.put(&(len as u64).to_le_bytes());
+    // Nothing in a message can be longer than its frame's own `u32` length prefix.
+    out.put(&(len as u32).to_le_bytes());
 }
 
 fn decode_len(input: &mut &[u8]) -> Result<usize, Malformed> {
-    usize::try_from(u64::from_le_bytes(take(input)?)).map_err(|_| Malformed)
+    take(input).map(|len| u32::from_le_bytes(len) as usize)
 }
 
 fn encode_bytes(bytes: &[u8], out: &mut impl Sink) {

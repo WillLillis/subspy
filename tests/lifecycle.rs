@@ -9,9 +9,9 @@ use rstest_reuse::apply;
 use subspy::{
     StatusSummary,
     connection::{
-        ClientMessage, ClientRequest, IPC_VERSION, ServerMessage, client::request_reindex,
-        discover_ipc_endpoints, ipc_connect, ipc_socket_path, read_full_message_fixed,
-        uses_filesystem_sockets, write_full_message_fixed,
+        IPC_VERSION, ServerMessage, client::request_reindex, discover_ipc_endpoints, ipc_connect,
+        ipc_socket_path, read_full_message_fixed, uses_filesystem_sockets,
+        write_full_message_fixed,
     },
 };
 
@@ -94,11 +94,8 @@ fn version_mismatch_returns_error_and_server_stays_alive(ref_format: RefFormat, 
     let sock_path = ipc_socket_path(harness.root().path());
     let conn = ipc_connect(&sock_path).unwrap();
     let mut conn = BufReader::new(conn);
-    let bad_request = ClientRequest {
-        version: IPC_VERSION + 1,
-        message: ClientMessage::Status(std::process::id()),
-    };
-    write_full_message_fixed(&mut conn, &bad_request).unwrap();
+    // Another version's leading byte is all a server reads from its request.
+    write_full_message_fixed(&mut conn, &(IPC_VERSION + 1)).unwrap();
 
     // Read the response - should be VersionMismatch
     let resp: ServerMessage = read_full_message_fixed(&mut conn).unwrap();

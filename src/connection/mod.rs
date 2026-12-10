@@ -22,7 +22,7 @@ pub mod watch_server;
 mod wire;
 
 pub use discovery::discover_ipc_endpoints;
-pub use protocol::{ClientMessage, ClientRequest, DebugState, DecodeError, ServerMessage};
+pub use protocol::{ClientMessage, DebugState, RequestError, ResponseError, ServerMessage};
 pub use transport::{
     IpcListener, IpcStream, cleanup_socket, create_listener, encode_and_write, ipc_connect,
     ipc_socket_path, peer_pid, read_full_message, read_full_message_fixed, server_not_started,
@@ -31,13 +31,15 @@ pub use transport::{
 pub use wire::{Malformed, Sink, Wire};
 
 /// IPC protocol version. Bump when the wire format changes.
-pub const IPC_VERSION: u8 = 1;
+pub const IPC_VERSION: u8 = 2;
 
 /// Errors that can occur during client-server IPC communication.
 #[derive(Debug, Error)]
 pub enum IpcError {
     #[error(transparent)]
-    Decode(#[from] DecodeError),
+    Request(#[from] RequestError),
+    #[error(transparent)]
+    Response(#[from] ResponseError),
     #[error(transparent)]
     IO(#[from] std::io::Error),
     #[error(transparent)]

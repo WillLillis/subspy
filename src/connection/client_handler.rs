@@ -13,7 +13,7 @@ use log::error;
 use crate::{
     StatusSummary,
     connection::{
-        ClientMessage, ClientRequest, IPC_VERSION, ServerMessage, read_full_message_fixed,
+        ClientMessage, IPC_VERSION, IpcError, RequestError, ServerMessage, read_full_message_fixed,
         transport::MSG_PREFIX_LEN, write_full_message_fixed,
     },
     git::path::GitPath,
@@ -49,21 +49,19 @@ fn dispatch_client_message(
     subscribers: &ProgressSubscribers,
 ) -> WatchResult<()> {
     let mut conn = BufReader::new(conn);
-    let request: ClientRequest = read_full_message_fixed(&mut conn)?;
+    let message: ClientMessage = match read_full_message_fixed(&mut conn) {
+        Err(IpcError::Request(RequestError::OtherVersion(client_version))) => {
+            error!("Version mismatch: client={client_version}, server={IPC_VERSION}");
+            let resp = ServerMessage::VersionMismatch {
+                server_version: IPC_VERSION,
+            };
+            write_full_message_fixed(&mut conn, &resp)?;
+            return Ok(());
+        }
+        result => result?,
+    };
 
-    if request.version != IPC_VERSION {
-        error!(
-            "Version mismatch: client={}, server={}",
-            request.version, IPC_VERSION
-        );
-        let resp = ServerMessage::VersionMismatch {
-            server_version: IPC_VERSION,
-        };
-        write_full_message_fixed(&mut conn, &resp)?;
-        return Ok(());
-    }
-
-    match request.message {
+    match message {
         ClientMessage::Reindex { pid } => {
             subscribers
                 .lock()
@@ -120,7 +118,7 @@ fn handle_status_request(
 /// and writes it to `conn`.
 ///
 /// The wire format matches the `Wire` encoding of `ServerMessage::Status`:
-/// `variant(u32) | vec_len(u64) | [path_len(u64) + path_bytes + status(u8)]... | total(u32)`
+/// `variant(u8) | vec_len(u32) | [path_len(u32) + path_bytes + status(u8)]... | total(u32)`
 ///
 /// # Errors
 ///
@@ -149,34 +147,34 @@ fn encode_status(map: &BTreeMap<GitPath, StatusSummary>) -> Vec<u8> {
 
     let mut buf = Vec::with_capacity(
         MSG_PREFIX_LEN
+            + size_of::<u8>()
             + size_of::<u32>()
-            + size_of::<u64>()
             + size_of::<u32>()
-            + map.len() * (size_of::<u64>() + size_of::<u8>()),
+            + map.len() * (size_of::<u32>() + size_of::<u8>()),
     );
     buf.extend_from_slice(&[0u8; MSG_PREFIX_LEN]); // length prefix placeholder
 
-    // variant discriminant: Status = 0
-    buf.extend_from_slice(&0u32.to_le_bytes());
-    // vec length placeholder (backfilled after the loop). Lengths are `u64`s
+    // variant discriminant: Status = 1
+    buf.push(1);
+    // vec length placeholder (backfilled after the loop). Lengths are `u32`s
     // on the wire.
     let vec_len_offset = buf.len();
-    buf.extend_from_slice(&[0u8; size_of::<u64>()]);
+    buf.extend_from_slice(&[0u8; size_of::<u32>()]);
 
     // entries (single pass: count + encode)
-    let mut dirty_count: u64 = 0;
+    let mut dirty_count: u32 = 0;
     for (path, status) in map {
         if *status == StatusSummary::clean() {
             continue;
         }
         dirty_count += 1;
-        buf.extend_from_slice(&(path.as_bytes().len() as u64).to_le_bytes());
+        buf.extend_from_slice(&(path.as_bytes().len() as u32).to_le_bytes());
         buf.extend_from_slice(path.as_bytes());
         buf.push(status.bits());
     }
 
     // Backfill vec length
-    buf[vec_len_offset..vec_len_offset + size_of::<u64>()]
+    buf[vec_len_offset..vec_len_offset + size_of::<u32>()]
         .copy_from_slice(&dirty_count.to_le_bytes());
     // total submodule count
     buf.extend_from_slice(&total.to_le_bytes());

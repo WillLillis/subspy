@@ -3,29 +3,11 @@
 
 use thiserror::Error;
 
-use crate::{StatusSummary, git::path::GitPath};
+use crate::{StatusSummary, connection::IPC_VERSION, git::path::GitPath};
 
-use super::{
-    IPC_VERSION,
-    wire::{Malformed, Sink, Wire},
-};
+use super::wire::{Malformed, Sink, Wire};
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ClientRequest {
-    pub version: u8,
-    pub message: ClientMessage,
-}
-
-impl ClientRequest {
-    #[must_use]
-    pub const fn new(message: ClientMessage) -> Self {
-        Self {
-            version: IPC_VERSION,
-            message,
-        }
-    }
-}
-
+/// A client's request. Its encoding leads with the client's protocol version.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ClientMessage {
     Reindex { pid: u32 },
@@ -65,6 +47,11 @@ pub struct DebugState {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ServerMessage {
+    /// Answers a request from another protocol version. Its encoding
+    /// (`[0][server_version]`) never changes, so every client can read it.
+    VersionMismatch {
+        server_version: u8,
+    },
     Status {
         statuses: Vec<(GitPath, StatusSummary)>,
         total: u32,
@@ -75,66 +62,64 @@ pub enum ServerMessage {
     },
     ShutdownAck,
     DebugInfo(Box<DebugState>),
-    VersionMismatch {
-        server_version: u8,
-    },
     /// Ends a reindex request whose indexing pass failed, or answers a status
     /// request when no indexing pass has completed.
     IndexingFailed,
 }
 
-/// Why the bytes could not be decoded as a message.
-#[derive(Debug, Error)]
-pub enum DecodeError {
+/// Why the bytes could not be decoded as a request.
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum RequestError {
     #[error(transparent)]
     Malformed(#[from] Malformed),
-    #[error("unknown IPC message {0}")]
-    UnknownMessage(u32),
+    #[error("unknown IPC request {0}")]
+    UnknownMessage(u8),
+    #[error("request from protocol version {0}")]
+    OtherVersion(u8),
 }
 
-impl Wire for ClientRequest {
-    type Error = DecodeError;
-
-    fn encode(&self, out: &mut impl Sink) {
-        self.version.encode(out);
-        self.message.encode(out);
-    }
-
-    fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
-        Ok(Self {
-            version: Wire::decode(input)?,
-            message: Wire::decode(input)?,
-        })
-    }
+/// Why the bytes could not be decoded as a response.
+#[derive(Debug, Error)]
+pub enum ResponseError {
+    #[error(transparent)]
+    Malformed(#[from] Malformed),
+    #[error("unknown IPC response {0}")]
+    UnknownMessage(u8),
 }
 
 impl Wire for ClientMessage {
-    type Error = DecodeError;
+    type Error = RequestError;
 
     fn encode(&self, out: &mut impl Sink) {
+        IPC_VERSION.encode(out);
         match self {
             Self::Reindex { pid } => {
-                0u32.encode(out);
+                0u8.encode(out);
                 pid.encode(out);
             }
-            Self::Shutdown => 1u32.encode(out),
+            Self::Shutdown => 1u8.encode(out),
             Self::Status(pid) => {
-                2u32.encode(out);
+                2u8.encode(out);
                 pid.encode(out);
             }
-            Self::Debug => 3u32.encode(out),
+            Self::Debug => 3u8.encode(out),
         }
     }
 
-    fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
-        match u32::decode(input)? {
+    fn decode(input: &mut &[u8]) -> Result<Self, RequestError> {
+        // Checked first, so a client of any version can be told it mismatches.
+        let version = u8::decode(input)?;
+        if version != IPC_VERSION {
+            return Err(RequestError::OtherVersion(version));
+        }
+        match u8::decode(input)? {
             0 => Ok(Self::Reindex {
                 pid: Wire::decode(input)?,
             }),
             1 => Ok(Self::Shutdown),
             2 => Ok(Self::Status(Wire::decode(input)?)),
             3 => Ok(Self::Debug),
-            tag => Err(DecodeError::UnknownMessage(tag)),
+            tag => Err(RequestError::UnknownMessage(tag)),
         }
     }
 }
@@ -190,50 +175,50 @@ impl Wire for DebugState {
 }
 
 impl Wire for ServerMessage {
-    type Error = DecodeError;
+    type Error = ResponseError;
 
     fn encode(&self, out: &mut impl Sink) {
         match self {
+            Self::VersionMismatch { server_version } => {
+                0u8.encode(out);
+                server_version.encode(out);
+            }
             Self::Status { statuses, total } => {
-                0u32.encode(out);
+                1u8.encode(out);
                 statuses.encode(out);
                 total.encode(out);
             }
             Self::Indexing { curr, total } => {
-                1u32.encode(out);
+                2u8.encode(out);
                 curr.encode(out);
                 total.encode(out);
             }
-            Self::ShutdownAck => 2u32.encode(out),
+            Self::ShutdownAck => 3u8.encode(out),
             Self::DebugInfo(state) => {
-                3u32.encode(out);
+                4u8.encode(out);
                 state.encode(out);
             }
-            Self::VersionMismatch { server_version } => {
-                4u32.encode(out);
-                server_version.encode(out);
-            }
-            Self::IndexingFailed => 5u32.encode(out),
+            Self::IndexingFailed => 5u8.encode(out),
         }
     }
 
-    fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
-        match u32::decode(input)? {
-            0 => Ok(Self::Status {
+    fn decode(input: &mut &[u8]) -> Result<Self, ResponseError> {
+        match u8::decode(input)? {
+            0 => Ok(Self::VersionMismatch {
+                server_version: Wire::decode(input)?,
+            }),
+            1 => Ok(Self::Status {
                 statuses: Wire::decode(input)?,
                 total: Wire::decode(input)?,
             }),
-            1 => Ok(Self::Indexing {
+            2 => Ok(Self::Indexing {
                 curr: Wire::decode(input)?,
                 total: Wire::decode(input)?,
             }),
-            2 => Ok(Self::ShutdownAck),
-            3 => Ok(Self::DebugInfo(Box::new(Wire::decode(input)?))),
-            4 => Ok(Self::VersionMismatch {
-                server_version: Wire::decode(input)?,
-            }),
+            3 => Ok(Self::ShutdownAck),
+            4 => Ok(Self::DebugInfo(Box::new(Wire::decode(input)?))),
             5 => Ok(Self::IndexingFailed),
-            tag => Err(DecodeError::UnknownMessage(tag)),
+            tag => Err(ResponseError::UnknownMessage(tag)),
         }
     }
 }
@@ -244,34 +229,6 @@ mod tests {
 
     use pretty_assertions::assert_eq;
 
-    #[test]
-    fn unit_variant_sizes() {
-        let cases: &[(&str, Vec<u8>)] = &[
-            (
-                "ServerMessage::ShutdownAck",
-                ServerMessage::ShutdownAck.to_bytes(),
-            ),
-            (
-                "ServerMessage::IndexingFailed",
-                ServerMessage::IndexingFailed.to_bytes(),
-            ),
-            (
-                "ClientMessage::Shutdown",
-                ClientMessage::Shutdown.to_bytes(),
-            ),
-            ("ClientMessage::Debug", ClientMessage::Debug.to_bytes()),
-        ];
-
-        for (name, encoded) in cases {
-            assert_eq!(
-                encoded.len(),
-                4,
-                "Expected {name} to encode to 4 bytes, got {} bytes",
-                encoded.len(),
-            );
-        }
-    }
-
     /// Asserts that every fixed-size IPC message fits in the stack frame that
     /// `write_full_message_fixed` encodes into.
     #[test]
@@ -280,21 +237,18 @@ mod tests {
 
         let fixed_messages: &[(&str, Vec<u8>)] = &[
             (
-                "ClientRequest(Reindex)",
-                ClientRequest::new(ClientMessage::Reindex { pid: u32::MAX }).to_bytes(),
+                "ClientMessage::Reindex",
+                ClientMessage::Reindex { pid: u32::MAX }.to_bytes(),
             ),
             (
-                "ClientRequest(Shutdown)",
-                ClientRequest::new(ClientMessage::Shutdown).to_bytes(),
+                "ClientMessage::Shutdown",
+                ClientMessage::Shutdown.to_bytes(),
             ),
             (
-                "ClientRequest(Status)",
-                ClientRequest::new(ClientMessage::Status(u32::MAX)).to_bytes(),
+                "ClientMessage::Status",
+                ClientMessage::Status(u32::MAX).to_bytes(),
             ),
-            (
-                "ClientRequest(Debug)",
-                ClientRequest::new(ClientMessage::Debug).to_bytes(),
-            ),
+            ("ClientMessage::Debug", ClientMessage::Debug.to_bytes()),
             (
                 "ServerMessage::Indexing",
                 ServerMessage::Indexing {
@@ -330,11 +284,21 @@ mod tests {
     }
 
     #[test]
-    fn client_request_round_trip() {
-        let request = ClientRequest::new(ClientMessage::Status(42));
-        let encoded = request.to_bytes();
-        let decoded = ClientRequest::from_bytes(&encoded).unwrap();
-        assert_eq!(request, decoded);
+    fn client_message_round_trip() {
+        let message = ClientMessage::Status(42);
+        let encoded = message.to_bytes();
+        let decoded = ClientMessage::from_bytes(&encoded).unwrap();
+        assert_eq!(message, decoded);
+    }
+
+    /// Another version's request is recognized whatever follows its version.
+    #[test]
+    fn other_version_is_read_first() {
+        let request = [IPC_VERSION + 1, 0xff, 0xff];
+        assert_eq!(
+            ClientMessage::from_bytes(&request),
+            Err(RequestError::OtherVersion(IPC_VERSION + 1))
+        );
     }
 
     #[test]
@@ -378,28 +342,28 @@ mod tests {
 
         let cases: &[(&str, Vec<u8>, &[u8])] = &[
             (
-                "ClientRequest(Reindex { pid: 1 })",
-                ClientRequest::new(ClientMessage::Reindex { pid: 1 }).to_bytes(),
-                // version(1) | variant(0,0,0,0) | pid(1,0,0,0)
-                &[1, 0, 0, 0, 0, 1, 0, 0, 0],
+                "ClientMessage::Reindex { pid: 1 }",
+                ClientMessage::Reindex { pid: 1 }.to_bytes(),
+                // version(2) | variant(0) | pid(1,0,0,0)
+                &[2, 0, 1, 0, 0, 0],
             ),
             (
-                "ClientRequest(Shutdown)",
-                ClientRequest::new(ClientMessage::Shutdown).to_bytes(),
-                // version(1) | variant(1,0,0,0)
-                &[1, 1, 0, 0, 0],
+                "ClientMessage::Shutdown",
+                ClientMessage::Shutdown.to_bytes(),
+                // version(2) | variant(1)
+                &[2, 1],
             ),
             (
-                "ClientRequest(Status(42))",
-                ClientRequest::new(ClientMessage::Status(42)).to_bytes(),
-                // version(1) | variant(2,0,0,0) | pid(42,0,0,0)
-                &[1, 2, 0, 0, 0, 42, 0, 0, 0],
+                "ClientMessage::Status(42)",
+                ClientMessage::Status(42).to_bytes(),
+                // version(2) | variant(2) | pid(42,0,0,0)
+                &[2, 2, 42, 0, 0, 0],
             ),
             (
-                "ClientRequest(Debug)",
-                ClientRequest::new(ClientMessage::Debug).to_bytes(),
-                // version(1) | variant(3,0,0,0)
-                &[1, 3, 0, 0, 0],
+                "ClientMessage::Debug",
+                ClientMessage::Debug.to_bytes(),
+                // version(2) | variant(3)
+                &[2, 3],
             ),
             (
                 "ServerMessage::Status(empty, total=0)",
@@ -408,8 +372,8 @@ mod tests {
                     total: 0,
                 }
                 .to_bytes(),
-                // variant(0,0,0,0) | vec_len(0,0,0,0,0,0,0,0) | total(0,0,0,0)
-                &[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                // variant(1) | vec_len(0,0,0,0) | total(0,0,0,0)
+                &[1, 0, 0, 0, 0, 0, 0, 0, 0],
             ),
             (
                 "ServerMessage::Status(one entry, total=3)",
@@ -418,25 +382,21 @@ mod tests {
                     total: 3,
                 }
                 .to_bytes(),
-                // variant(0,0,0,0) | vec_len(1,0,0,0,0,0,0,0)
-                // | path_len(3,0,0,0,0,0,0,0) | "sub" | flags(1)
+                // variant(1) | vec_len(1,0,0,0) | path_len(3,0,0,0) | "sub" | flags(1)
                 // | total(3,0,0,0)
-                &[
-                    0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, b's', b'u', b'b',
-                    1, 3, 0, 0, 0,
-                ],
+                &[1, 1, 0, 0, 0, 3, 0, 0, 0, b's', b'u', b'b', 1, 3, 0, 0, 0],
             ),
             (
                 "ServerMessage::Indexing { curr: 5, total: 10 }",
                 ServerMessage::Indexing { curr: 5, total: 10 }.to_bytes(),
-                // variant(1,0,0,0) | curr(5,0,0,0) | total(10,0,0,0)
-                &[1, 0, 0, 0, 5, 0, 0, 0, 10, 0, 0, 0],
+                // variant(2) | curr(5,0,0,0) | total(10,0,0,0)
+                &[2, 5, 0, 0, 0, 10, 0, 0, 0],
             ),
             (
                 "ServerMessage::ShutdownAck",
                 ServerMessage::ShutdownAck.to_bytes(),
-                // variant(2,0,0,0)
-                &[2, 0, 0, 0],
+                // variant(3)
+                &[3],
             ),
             (
                 "ServerMessage::DebugInfo(empty)",
@@ -455,34 +415,34 @@ mod tests {
                     tripwires: vec![],
                 }))
                 .to_bytes(),
-                // variant(3,0,0,0)
+                // variant(4)
                 // | server_pid(0,0,0,0) | rayon_threads(0,0,0,0)
                 // | progress_subscribers:None(0)
                 // | git_watch_pending:None(0)
                 // | tree_watch_pending:None(0)
-                // | submodules:empty(0,0,0,0,0,0,0,0)
-                // | root_path:""(0,0,0,0,0,0,0,0)
-                // | socket_name:""(0,0,0,0,0,0,0,0)
+                // | submodules:empty(0,0,0,0)
+                // | root_path:""(0,0,0,0)
+                // | socket_name:""(0,0,0,0)
                 // | submodule_statuses:None(0)
                 // | in_flight:None(0)
                 // | last_watcher_error:None(0)
-                // | tripwires:empty(0,0,0,0,0,0,0,0)
+                // | tripwires:empty(0,0,0,0)
                 &[
-                    3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-                    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                    4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                    0, 0, 0, 0, 0,
                 ],
             ),
             (
                 "ServerMessage::VersionMismatch { server_version: 1 }",
                 ServerMessage::VersionMismatch { server_version: 1 }.to_bytes(),
-                // variant(4,0,0,0) | version(0)
-                &[4, 0, 0, 0, 1],
+                // variant(0) | version(1)
+                &[0, 1],
             ),
             (
                 "ServerMessage::IndexingFailed",
                 ServerMessage::IndexingFailed.to_bytes(),
-                // variant(5,0,0,0)
-                &[5, 0, 0, 0],
+                // variant(5)
+                &[5],
             ),
         ];
 

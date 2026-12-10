@@ -16,7 +16,7 @@ use interprocess::local_socket::{
 use rustc_hash::FxHasher;
 
 use super::{IpcError, IpcResult, Sink, Wire};
-use crate::{connection::DecodeError, proc::Pid};
+use crate::proc::Pid;
 
 pub(super) const SOCKET_NAME_PREFIX: &str = "subspy-";
 pub(super) const SOCKET_NAME_SUFFIX: &str = ".sock";
@@ -102,8 +102,8 @@ pub fn set_recv_timeout(stream: &IpcStream, timeout: Option<Duration>) -> std::i
 pub(super) const MSG_PREFIX_LEN: usize = size_of::<u32>();
 
 /// Maximum encoded size of a fixed-size IPC message stored in a stack buffer.
-/// The largest is `ServerMessage::Indexing { u32, u32 }` at 12 bytes.
-pub(super) const MAX_FIXED_MSG_LEN: usize = 12;
+/// The largest is `ServerMessage::Indexing { u32, u32 }` at 9 bytes.
+pub(super) const MAX_FIXED_MSG_LEN: usize = 9;
 
 /// Stack buffer size for [`write_full_message_fixed`]'s single-write fast path.
 const INLINE_WRITE_BUF_LEN: usize = MSG_PREFIX_LEN + MAX_FIXED_MSG_LEN;
@@ -190,10 +190,11 @@ impl Sink for StackFrame {
 ///
 /// Returns [`IpcError::IO`] if reading fails, [`IpcError::MessageLength`] if the
 /// incoming message is longer than [`MAX_FIXED_MSG_LEN`], or
-/// [`IpcError::Decode`] if it cannot be decoded.
-pub fn read_full_message_fixed<T: Wire<Error = DecodeError>>(
-    conn: &mut BufReader<IpcStream>,
-) -> IpcResult<T> {
+/// [`IpcError::Request`] or [`IpcError::Response`] if it cannot be decoded.
+pub fn read_full_message_fixed<T: Wire>(conn: &mut BufReader<IpcStream>) -> IpcResult<T>
+where
+    IpcError: From<T::Error>,
+{
     let mut len_buf = [0u8; 4];
     conn.read_exact(&mut len_buf)?;
     let msg_len = u32::from_le_bytes(len_buf) as usize;

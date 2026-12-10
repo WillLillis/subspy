@@ -99,7 +99,7 @@ each with its own renderer. Long stands alone; short + porcelain v1 share an
 | File | Purpose |
 |---|---|
 | `mod.rs` | Spine: `IpcError`, `IPC_VERSION`, `VersionMismatchError`, the `try_lock` helpers, and grouped re-exports of `protocol` / `wire` / `transport` so callers keep stable `connection::X` paths |
-| `protocol.rs` | IPC message types (`ClientRequest`, `ClientMessage`, `ServerMessage`, `DebugState`), their `Wire` impls and `DecodeError`, and the wire-format stability tests |
+| `protocol.rs` | IPC message types (`ClientMessage`, `ServerMessage`, `DebugState`), their `Wire` impls and decode errors (`RequestError`, `ResponseError`), and the wire-format stability tests |
 | `wire.rs` | The wire format: the `Wire` trait, its `Sink` destinations, the `Malformed` error, and the encodings of plain values (integers, strings, `GitPath`, `StatusSummary`, `Option`, `Vec`, pairs) |
 | `transport.rs` | Platform-specific sockets (`IpcStream` / `IpcListener`, connect/listen/cleanup) and length-prefixed framing (`read_full_message`, `write_full_message_fixed`, `encode_and_write`) |
 | `discovery.rs` | Enumerates watch-server sockets for `subspy stop --all` (`/proc/net/unix` on Linux, temp-dir scan elsewhere) |
@@ -134,17 +134,18 @@ each with its own renderer. Long stands alone; short + porcelain v1 share an
 
 ## IPC Protocol
 
-Messages are length-prefixed. Payloads use little-endian integers, `u64` lengths, and a
+Messages are length-prefixed. Payloads use little-endian integers, `u32` lengths, and a
 0 or 1 byte before an `Option`'s value (`src/connection/wire.rs`). Message enums write a
-`u32` variant tag before their fields (`src/connection/protocol.rs`).
+`u8` variant tag before their fields (`src/connection/protocol.rs`).
 
 ```
 [4-byte LE length][payload]
 ```
 
-Every client message is wrapped in `ClientRequest { version: u8, message: ClientMessage }`.
-The server checks `version` against `IPC_VERSION` and responds with
-`ServerMessage::VersionMismatch` on mismatch, keeping the server alive for other clients.
+Every request starts with the client's `IPC_VERSION`. The server reads it before the rest
+of the request and answers a mismatch with `ServerMessage::VersionMismatch`, keeping the
+server alive for other clients. That leading byte and `VersionMismatch`'s encoding
+(`[0][server version]`) never change, so any two versions can tell that they mismatch.
 
 A reindex request receives `Indexing` progress until `curr == total`, or
 `IndexingFailed` when the pass fails. The count has a step for every status read,
