@@ -13,9 +13,8 @@ use log::error;
 use crate::{
     StatusSummary,
     connection::{
-        BINCODE_CFG, ClientMessage, ClientRequest, IPC_VERSION, ServerMessage,
-        protocol::INDEXING_FAILED, read_full_message_fixed, transport::MSG_PREFIX_LEN,
-        write_full_message_fixed,
+        ClientMessage, ClientRequest, IPC_VERSION, ServerMessage, read_full_message_fixed,
+        transport::MSG_PREFIX_LEN, write_full_message_fixed,
     },
     git::path::GitPath,
     watch::{WatchError, WatchResult},
@@ -50,12 +49,7 @@ fn dispatch_client_message(
     subscribers: &ProgressSubscribers,
 ) -> WatchResult<()> {
     let mut conn = BufReader::new(conn);
-
-    // 1 byte version + 4 byte variant index + 4 byte u32 (fixint)
-    let mut buffer = [0u8; 9];
-    let msg_len = read_full_message_fixed(&mut conn, &mut buffer)?;
-    let (request, _): (ClientRequest, usize) =
-        bincode::borrow_decode_from_slice(&buffer[..msg_len], BINCODE_CFG)?;
+    let request: ClientRequest = read_full_message_fixed(&mut conn)?;
 
     if request.version != IPC_VERSION {
         error!(
@@ -65,10 +59,7 @@ fn dispatch_client_message(
         let resp = ServerMessage::VersionMismatch {
             server_version: IPC_VERSION,
         };
-        // VersionMismatch: 4 byte variant index + 1 byte u8 (fixint)
-        let mut resp_buf = [0u8; 5];
-        let resp_len = bincode::encode_into_slice(resp, &mut resp_buf, BINCODE_CFG)?;
-        write_full_message_fixed(&mut conn, &resp_buf[..resp_len])?;
+        write_full_message_fixed(&mut conn, &resp)?;
         return Ok(());
     }
 
@@ -128,7 +119,7 @@ fn handle_status_request(
 /// Encodes a `ServerMessage::Status` response from the status map guard
 /// and writes it to `conn`.
 ///
-/// The wire format matches the derived `Encode` for `ServerMessage::Status`:
+/// The wire format matches the `Wire` encoding of `ServerMessage::Status`:
 /// `variant(u32) | vec_len(u64) | [path_len(u64) + path_bytes + status(u8)]... | total(u32)`
 ///
 /// # Errors
@@ -140,7 +131,7 @@ fn encode_status_response(
 ) -> WatchResult<()> {
     let Some(map) = guard.as_ref() else {
         drop(guard);
-        write_full_message_fixed(conn, &INDEXING_FAILED)?;
+        write_full_message_fixed(conn, &ServerMessage::IndexingFailed)?;
         return Ok(());
     };
     let buf = encode_status(map);
@@ -151,8 +142,8 @@ fn encode_status_response(
 
 /// Encodes a length-prefixed `ServerMessage::Status` from the status map.
 ///
-/// The payload after the length prefix is identical to bincode's derived `Encode`
-/// for `ServerMessage::Status { statuses, total }`.
+/// The payload after the length prefix is identical to the `Wire` encoding of
+/// `ServerMessage::Status { statuses, total }`.
 fn encode_status(map: &BTreeMap<GitPath, StatusSummary>) -> Vec<u8> {
     let total = map.len() as u32;
 
@@ -167,8 +158,8 @@ fn encode_status(map: &BTreeMap<GitPath, StatusSummary>) -> Vec<u8> {
 
     // variant discriminant: Status = 0
     buf.extend_from_slice(&0u32.to_le_bytes());
-    // vec length placeholder (backfilled after the loop). bincode's fixint
-    // encoding writes every `usize` as a `u64`.
+    // vec length placeholder (backfilled after the loop). Lengths are `u64`s
+    // on the wire.
     let vec_len_offset = buf.len();
     buf.extend_from_slice(&[0u8; size_of::<u64>()]);
 
@@ -239,7 +230,7 @@ fn try_send_reindex_progress_update(
         }
         ProgressEvent::Failed => {
             remove_progress_client(client_pid, subscribers);
-            write_full_message_fixed(conn, &INDEXING_FAILED)?;
+            write_full_message_fixed(conn, &ServerMessage::IndexingFailed)?;
             Ok(true)
         }
     }
@@ -259,7 +250,7 @@ fn remove_progress_client(client_pid: u32, subscribers: &ProgressSubscribers) {
 ///
 /// # Errors
 ///
-/// Returns `Err` if `bincode` encoding or writing to `conn` fails.
+/// Returns `Err` if writing to `conn` fails.
 fn try_send_progress_update(
     conn: &mut BufReader<IpcStream>,
     client_pid: u32,
@@ -286,11 +277,7 @@ fn try_take_progress_event(
 }
 
 fn send_progress_update(conn: &mut BufReader<IpcStream>, curr: u32, total: u32) -> WatchResult<()> {
-    let progress = ServerMessage::Indexing { curr, total };
-    // 4 byte variant index + 4 byte u32 curr + 4 byte u32 total (fixint)
-    let mut progress_msg = [0; 12];
-    let progress_msg_len = bincode::encode_into_slice(progress, &mut progress_msg, BINCODE_CFG)?;
-    write_full_message_fixed(conn, &progress_msg[..progress_msg_len])?;
+    write_full_message_fixed(conn, &ServerMessage::Indexing { curr, total })?;
     Ok(())
 }
 
@@ -315,17 +302,17 @@ fn get_status_guard_with_progress<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::connection::BINCODE_CFG;
+    use crate::connection::Wire as _;
 
     use pretty_assertions::assert_eq;
 
-    /// Builds a reference encoding using bincode's derived Encode, and compares
-    /// it against our manual `encode_status`.
+    /// Builds a reference encoding with `Wire`, and compares it against our
+    /// manual `encode_status`.
     fn assert_encoding_matches(map: &BTreeMap<GitPath, StatusSummary>) {
         // Manual encoding
         let manual_buf = encode_status(map);
 
-        // Derived encoding: replicate the old clone+encode path
+        // Reference encoding: replicate the old clone+encode path
         let total = map.len() as u32;
         let status_out: Vec<(GitPath, StatusSummary)> = map
             .iter()
@@ -336,13 +323,13 @@ mod tests {
             statuses: status_out,
             total,
         };
-        let derived_payload = bincode::encode_to_vec(&msg, BINCODE_CFG).unwrap();
+        let reference_payload = msg.to_bytes();
 
         // manual_buf has a 4-byte length prefix; derived_payload does not
         let manual_payload = &manual_buf[MSG_PREFIX_LEN..];
         assert_eq!(
             manual_payload,
-            &derived_payload[..],
+            &reference_payload[..],
             "manual encoding does not match derived encoding"
         );
 
@@ -407,11 +394,7 @@ mod tests {
         assert_encoding_matches(&map);
 
         let buf = encode_status(&map);
-        let (decoded, _) = bincode::borrow_decode_from_slice::<ServerMessage, _>(
-            &buf[MSG_PREFIX_LEN..],
-            BINCODE_CFG,
-        )
-        .unwrap();
+        let decoded = ServerMessage::from_bytes(&buf[MSG_PREFIX_LEN..]).unwrap();
         assert_eq!(
             decoded,
             ServerMessage::Status {

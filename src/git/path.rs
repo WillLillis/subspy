@@ -6,10 +6,8 @@ use std::{
     str::Utf8Error,
 };
 
-use bincode::{BorrowDecode, Encode};
-
 /// A root-relative path exactly as git records it in the index and in trees.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Encode, BorrowDecode)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct GitPath(Vec<u8>);
 
 impl GitPath {

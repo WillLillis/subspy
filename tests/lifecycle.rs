@@ -9,9 +9,9 @@ use rstest_reuse::apply;
 use subspy::{
     StatusSummary,
     connection::{
-        BINCODE_CFG, ClientMessage, ClientRequest, IPC_VERSION, ServerMessage,
-        client::request_reindex, discover_ipc_endpoints, ipc_connect, ipc_socket_path,
-        read_full_message_fixed, uses_filesystem_sockets, write_full_message_fixed,
+        ClientMessage, ClientRequest, IPC_VERSION, ServerMessage, client::request_reindex,
+        discover_ipc_endpoints, ipc_connect, ipc_socket_path, read_full_message_fixed,
+        uses_filesystem_sockets, write_full_message_fixed,
     },
 };
 
@@ -98,15 +98,10 @@ fn version_mismatch_returns_error_and_server_stays_alive(ref_format: RefFormat, 
         version: IPC_VERSION + 1,
         message: ClientMessage::Status(std::process::id()),
     };
-    let mut req_msg = [0; 9];
-    let req_msg_len = bincode::encode_into_slice(&bad_request, &mut req_msg, BINCODE_CFG).unwrap();
-    write_full_message_fixed(&mut conn, &req_msg[..req_msg_len]).unwrap();
+    write_full_message_fixed(&mut conn, &bad_request).unwrap();
 
     // Read the response - should be VersionMismatch
-    let mut buffer = [0u8; 5];
-    let msg_len = read_full_message_fixed(&mut conn, &mut buffer).unwrap();
-    let (resp, _): (ServerMessage, usize) =
-        bincode::borrow_decode_from_slice(&buffer[..msg_len], BINCODE_CFG).unwrap();
+    let resp: ServerMessage = read_full_message_fixed(&mut conn).unwrap();
     assert_eq!(
         resp,
         ServerMessage::VersionMismatch {

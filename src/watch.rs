@@ -11,10 +11,6 @@ pub type WatchResult<T> = Result<T, WatchError>;
 #[derive(Error, Debug)]
 pub enum WatchError {
     #[error(transparent)]
-    BincodeEncode(#[from] bincode::error::EncodeError),
-    #[error(transparent)]
-    BincodeDecode(#[from] bincode::error::DecodeError),
-    #[error(transparent)]
     Ipc(#[from] IpcError),
     #[error(transparent)]
     FileWatch(#[from] notify::Error),

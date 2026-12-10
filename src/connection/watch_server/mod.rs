@@ -40,7 +40,7 @@ use crate::{
     DOT_GITMODULES, StatusSummary,
     bitset::BitSet,
     connection::{
-        IpcStream, create_listener, ipc_connect, ipc_socket_path, protocol::SHUTDOWN_ACK,
+        IpcStream, ServerMessage, create_listener, ipc_connect, ipc_socket_path,
         watch_server::trace::wtrace, write_full_message_fixed,
     },
     git::{path::GitPath, substatus},
@@ -276,7 +276,7 @@ impl WatchServer {
     /// Tries to send a shutdown acknowledgment to the client over the IPC connection.
     /// Failures are logged but not propagated.
     fn signal_shutdown(mut conn: BufReader<IpcStream>) {
-        if let Err(e) = write_full_message_fixed(&mut conn, &SHUTDOWN_ACK) {
+        if let Err(e) = write_full_message_fixed(&mut conn, &ServerMessage::ShutdownAck) {
             error!("Failed to send shutdown ack: {e}");
         }
     }

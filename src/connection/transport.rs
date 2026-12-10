@@ -9,15 +9,14 @@ use std::{
     time::Duration,
 };
 
-use bincode::Encode;
 #[cfg(not(target_os = "windows"))]
 use interprocess::local_socket::{
     GenericFilePath, GenericNamespaced, ListenerOptions, Name, ToFsName as _, ToNsName as _,
 };
 use rustc_hash::FxHasher;
 
-use super::{BINCODE_CFG, IpcError, IpcResult};
-use crate::proc::Pid;
+use super::{IpcError, IpcResult, Sink, Wire};
+use crate::{connection::DecodeError, proc::Pid};
 
 pub(super) const SOCKET_NAME_PREFIX: &str = "subspy-";
 pub(super) const SOCKET_NAME_SUFFIX: &str = ".sock";
@@ -118,24 +117,24 @@ const INLINE_WRITE_BUF_LEN: usize = MSG_PREFIX_LEN + MAX_FIXED_MSG_LEN;
 ///
 /// # Errors
 ///
-/// Returns `Err` if bincode encoding or writing to `conn` fails.
+/// Returns [`std::io::Error`] if writing to `conn` fails.
 pub fn encode_and_write(
     conn: &mut BufReader<IpcStream>,
-    msg: impl Encode,
+    msg: &impl Wire,
     buf: &mut Vec<u8>,
-) -> IpcResult<()> {
+) -> std::io::Result<()> {
     buf.clear();
     buf.extend_from_slice(&[0u8; MSG_PREFIX_LEN]);
-    let msg_len = bincode::encode_into_std_write(msg, buf, BINCODE_CFG)? as u32;
+    msg.encode(buf);
+    let msg_len = (buf.len() - MSG_PREFIX_LEN) as u32;
     buf[..MSG_PREFIX_LEN].copy_from_slice(&msg_len.to_le_bytes());
-    conn.get_mut().write_all(buf)?;
-    Ok(())
+    conn.get_mut().write_all(buf)
 }
 
 /// Writes a fixed-size `msg` to `conn`, prepended by the length as a LE u32.
 ///
-/// The length prefix and body are combined into a single `write_all` call
-/// via a stack buffer.
+/// The message is encoded after its length prefix in a stack buffer, and both
+/// go out in a single `write_all` call.
 ///
 /// # Errors
 ///
@@ -143,48 +142,70 @@ pub fn encode_and_write(
 ///
 /// # Panics
 ///
-/// Debug-panics if `msg` exceeds [`MAX_FIXED_MSG_LEN`] bytes.
+/// Panics if `msg` encodes to more than [`MAX_FIXED_MSG_LEN`] bytes.
 #[inline]
 pub fn write_full_message_fixed(
     conn: &mut BufReader<IpcStream>,
-    msg: &[u8],
+    msg: &impl Wire,
 ) -> std::io::Result<()> {
-    debug_assert!(
-        msg.len() <= MAX_FIXED_MSG_LEN,
-        "Message length {} exceeds MAX_FIXED_MSG_LEN ({MAX_FIXED_MSG_LEN})",
-        msg.len(),
-    );
-    let len_bytes = (msg.len() as u32).to_le_bytes();
-    let mut buf = [0u8; INLINE_WRITE_BUF_LEN];
-    buf[..MSG_PREFIX_LEN].copy_from_slice(&len_bytes);
-    buf[MSG_PREFIX_LEN..MSG_PREFIX_LEN + msg.len()].copy_from_slice(msg);
-    conn.get_mut().write_all(&buf[..MSG_PREFIX_LEN + msg.len()])
+    let mut frame = StackFrame::new();
+    msg.encode(&mut frame);
+    conn.get_mut().write_all(frame.finish())
 }
 
-/// Reads a length-prefixed message into a stack buffer of size `N`.
-///
-/// Returns the payload length in bytes. The caller accesses it
-/// through `&buffer[..len]`.
+/// A length prefix and a message of at most [`MAX_FIXED_MSG_LEN`] bytes.
+struct StackFrame {
+    buf: [u8; INLINE_WRITE_BUF_LEN],
+    len: usize,
+}
+
+impl StackFrame {
+    const fn new() -> Self {
+        Self {
+            buf: [0; INLINE_WRITE_BUF_LEN],
+            len: MSG_PREFIX_LEN,
+        }
+    }
+
+    /// Fills in the length prefix and returns the frame's bytes.
+    fn finish(&mut self) -> &[u8] {
+        let msg_len = (self.len - MSG_PREFIX_LEN) as u32;
+        self.buf[..MSG_PREFIX_LEN].copy_from_slice(&msg_len.to_le_bytes());
+        &self.buf[..self.len]
+    }
+}
+
+impl Sink for StackFrame {
+    fn put(&mut self, bytes: &[u8]) {
+        let end = self.len + bytes.len();
+        self.buf[self.len..end].copy_from_slice(bytes);
+        self.len = end;
+    }
+}
+
+/// Reads a length-prefixed message of at most [`MAX_FIXED_MSG_LEN`] bytes into
+/// a stack buffer and decodes it.
 ///
 /// # Errors
 ///
-/// Returns [`IpcError::IO`] if reading fails, or [`IpcError::MessageLength`] if the
-/// incoming message is longer than `N`.
-pub fn read_full_message_fixed<const N: usize>(
+/// Returns [`IpcError::IO`] if reading fails, [`IpcError::MessageLength`] if the
+/// incoming message is longer than [`MAX_FIXED_MSG_LEN`], or
+/// [`IpcError::Decode`] if it cannot be decoded.
+pub fn read_full_message_fixed<T: Wire<Error = DecodeError>>(
     conn: &mut BufReader<IpcStream>,
-    buffer: &mut [u8; N],
-) -> IpcResult<usize> {
+) -> IpcResult<T> {
     let mut len_buf = [0u8; 4];
     conn.read_exact(&mut len_buf)?;
     let msg_len = u32::from_le_bytes(len_buf) as usize;
+    let mut buffer = [0u8; MAX_FIXED_MSG_LEN];
     let Some(payload) = buffer.get_mut(..msg_len) else {
         return Err(IpcError::MessageLength {
             len: msg_len,
-            max: N,
+            max: MAX_FIXED_MSG_LEN,
         });
     };
     conn.read_exact(payload)?;
-    Ok(msg_len)
+    Ok(T::from_bytes(payload)?)
 }
 
 /// Reads from `conn` into `buffer` expecting the message length as a LE u32 first.

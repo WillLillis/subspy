@@ -1,10 +1,8 @@
 //! Shared IPC plumbing for the client/server connection.
 //!
-//! The `protocol` submodule holds the message types, `transport` holds the
-//! sockets and length-prefixed framing, and this module keeps the `IpcError`
-//! hierarchy, the shared bincode config, and small lock helpers. `protocol`
-//! and `transport` are re-exported here so callers use stable `connection::X`
-//! paths.
+//! The `protocol` submodule holds the message types, `wire` their encoding,
+//! and `transport` the sockets and length-prefixed framing. This module keeps
+//! the `IpcError` hierarchy and small lock helpers.
 
 use std::{
     path::PathBuf,
@@ -21,22 +19,16 @@ mod progress;
 mod protocol;
 mod transport;
 pub mod watch_server;
+mod wire;
 
 pub use discovery::discover_ipc_endpoints;
-pub use protocol::{ClientMessage, ClientRequest, DebugState, ServerMessage};
+pub use protocol::{ClientMessage, ClientRequest, DebugState, DecodeError, ServerMessage};
 pub use transport::{
     IpcListener, IpcStream, cleanup_socket, create_listener, encode_and_write, ipc_connect,
     ipc_socket_path, peer_pid, read_full_message, read_full_message_fixed, server_not_started,
     set_recv_timeout, uses_filesystem_sockets, write_full_message_fixed,
 };
-
-/// Bincode configuration shared by the IPC client and server.
-pub const BINCODE_CFG: bincode::config::Configuration<
-    bincode::config::LittleEndian,
-    bincode::config::Fixint,
-> = bincode::config::standard()
-    .with_fixed_int_encoding()
-    .with_no_limit();
+pub use wire::{Malformed, Sink, Wire};
 
 /// IPC protocol version. Bump when the wire format changes.
 pub const IPC_VERSION: u8 = 1;
@@ -45,9 +37,7 @@ pub const IPC_VERSION: u8 = 1;
 #[derive(Debug, Error)]
 pub enum IpcError {
     #[error(transparent)]
-    BincodeEncode(#[from] bincode::error::EncodeError),
-    #[error(transparent)]
-    BincodeDecode(#[from] bincode::error::DecodeError),
+    Decode(#[from] DecodeError),
     #[error(transparent)]
     IO(#[from] std::io::Error),
     #[error(transparent)]
