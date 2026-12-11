@@ -262,8 +262,6 @@ pub enum RunError {
     List(#[from] ListError),
     #[error(transparent)]
     Prompt(#[from] PromptError),
-    #[error("Unable to determine home directory: {0}")]
-    Home(#[from] etcetera::HomeDirError),
     #[error(transparent)]
     Clap(#[from] clap::Error),
 }
@@ -277,14 +275,14 @@ pub enum LogLevel {
     Trace,
 }
 
-impl From<LogLevel> for flexi_logger::LogSpecification {
+impl From<LogLevel> for log::LevelFilter {
     fn from(level: LogLevel) -> Self {
         match level {
-            LogLevel::Error => Self::error(),
-            LogLevel::Warn => Self::warn(),
-            LogLevel::Info => Self::info(),
-            LogLevel::Debug => Self::debug(),
-            LogLevel::Trace => Self::trace(),
+            LogLevel::Error => Self::Error,
+            LogLevel::Warn => Self::Warn,
+            LogLevel::Info => Self::Info,
+            LogLevel::Debug => Self::Debug,
+            LogLevel::Trace => Self::Trace,
         }
     }
 }

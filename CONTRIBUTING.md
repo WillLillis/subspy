@@ -599,10 +599,9 @@ on one platform may be invisible on the other.
 
 ### Log files
 
-The watch server logs to a file under the OS cache directory:
-- **Linux**: `~/.cache/subspy/`
-- **macOS**: `~/Library/Caches/subspy/`
-- **Windows**: `%LocalAppData%/subspy/` (typically `C:\Users\<user>\AppData\Local\subspy\`)
+Each watch server writes a new log file, `<binary>_<UTC start time>_<pid>.log`, to:
+- **Linux and macOS**: `$XDG_CACHE_HOME/subspy/`, by default `~/.cache/subspy/`
+- **Windows**: `%LocalAppData%\subspy\` (typically `C:\Users\<user>\AppData\Local\subspy\`)
 
 The default log level is `info`. For more detail, start the server with
 `--log-level trace` (or `debug`). Client commands log to stderr at `warn`.

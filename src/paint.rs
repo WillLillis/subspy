@@ -51,8 +51,7 @@ fn color_enabled() -> bool {
         ColorState::Enabled => true,
         ColorState::Disabled => false,
         ColorState::Unset => {
-            let enabled = std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty())
-                && std::io::stdout().is_terminal();
+            let enabled = !no_color() && std::io::stdout().is_terminal();
             let state = if enabled {
                 ColorState::Enabled
             } else {
@@ -62,6 +61,12 @@ fn color_enabled() -> bool {
             enabled
         }
     }
+}
+
+/// Whether `NO_COLOR` (<https://no-color.org>) is set and non-empty.
+#[must_use]
+pub fn no_color() -> bool {
+    std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty())
 }
 
 /// Test hook: force [`color_enabled`] to return `false` for the rest of
