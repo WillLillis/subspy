@@ -156,7 +156,10 @@ impl WatchServer {
                 let repo = match Repository::open(&root_path) {
                     Ok(r) => r,
                     Err(e) => {
-                        error!("Failed to open repository for submodule update: {e}");
+                        error!(
+                            "Failed to open repository while updating {}: {e}",
+                            relative_path.display()
+                        );
                         publish_status(StatusSummary::UNREADABLE);
                         break;
                     }
