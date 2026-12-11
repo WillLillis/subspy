@@ -153,7 +153,7 @@ fn stop_connected_endpoint(endpoint: &OsStr, conn: IpcStream) -> Result<Stopped,
         return Ok(Stopped::ShutDown);
     }
     log::warn!(
-        "shutdown request to {} was not acknowledged: {response:?}",
+        "Shutdown request to {} was not acknowledged: {response:?}",
         endpoint.display()
     );
     let pid = match pid {

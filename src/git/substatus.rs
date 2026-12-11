@@ -96,7 +96,10 @@ pub fn submodule_status(repo: &Repository, rel: &GitPath) -> Result<StatusSummar
         .or_else(|| match conflicted_ours_gitlink(&index, rel.as_bytes()) {
             Ok(oid) => oid,
             Err(error) => {
-                log::warn!("failed to read stage-2 gitlink for submodule {rel:?}: {error}");
+                log::warn!(
+                    "Failed to read stage-2 gitlink for submodule {}: {error}",
+                    rel.display()
+                );
                 None
             }
         });
@@ -142,10 +145,16 @@ pub fn submodule_status(repo: &Repository, rel: &GitPath) -> Result<StatusSummar
             Ok(head) => match head.peel_to_commit() {
                 Ok(commit) if commit.id() != recorded => summary |= StatusSummary::NEW_COMMITS,
                 Ok(_) => {}
-                Err(e) => log::warn!("failed to peel HEAD for submodule {rel:?} to a commit: {e}"),
+                Err(e) => log::warn!(
+                    "Failed to peel HEAD for submodule {} to a commit: {e}",
+                    rel_path.display()
+                ),
             },
             Err(e) if e.code() == git2::ErrorCode::UnbornBranch => {}
-            Err(e) => log::warn!("failed to read HEAD for submodule {rel:?}: {e}"),
+            Err(e) => log::warn!(
+                "Failed to read HEAD for submodule {}: {e}",
+                rel_path.display()
+            ),
         }
     }
 
@@ -194,13 +203,13 @@ fn head_tree(repo: &Repository) -> Option<git2::Tree<'_>> {
         Ok(head) => match head.peel_to_tree() {
             Ok(tree) => Some(tree),
             Err(error) => {
-                log::warn!("failed to peel HEAD to a tree: {error}");
+                log::warn!("Failed to peel superproject HEAD to a tree: {error}");
                 None
             }
         },
         Err(error) if error.code() == git2::ErrorCode::UnbornBranch => None,
         Err(error) => {
-            log::warn!("failed to read superproject HEAD: {error}");
+            log::warn!("Failed to read superproject HEAD: {error}");
             None
         }
     }

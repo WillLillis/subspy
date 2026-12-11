@@ -108,13 +108,7 @@ impl WatchServer {
     ///
     /// Returns [`notify::Error`] if path registration fails.
     fn watch_git_dirs(&self, watcher: &mut ServerWatcher) -> notify::Result<()> {
-        if let Err(e) = watcher.watch(&self.root_git_path, notify::RecursiveMode::Recursive) {
-            error!(
-                "Failed to watch git directory `{}`: {e}",
-                self.root_git_path.display()
-            );
-            return Err(e);
-        }
+        watcher.watch(&self.root_git_path, notify::RecursiveMode::Recursive)?;
 
         // Linked worktrees keep shared refs outside the per-worktree git directory.
         // Add the shared `refs` directory as a second watch root and let
@@ -126,28 +120,15 @@ impl WatchServer {
             .root_refs_heads_path
             .parent()
             .unwrap_or(self.root_refs_heads_path.as_path());
-        if !common_refs.starts_with(&self.root_git_path)
-            && let Err(e) = watcher.watch(common_refs, notify::RecursiveMode::Recursive)
-        {
-            error!(
-                "Failed to watch common-dir refs at `{}`: {e}",
-                common_refs.display()
-            );
-            return Err(e);
+        if !common_refs.starts_with(&self.root_git_path) {
+            watcher.watch(common_refs, notify::RecursiveMode::Recursive)?;
         }
 
         // A reftable repository keeps its shared branches in the `reftable`
         // stack beside `refs`, which needs the same second watch.
         let common_reftable = &self.root_common_reftable_path;
-        if !common_reftable.starts_with(&self.root_git_path)
-            && common_reftable.is_dir()
-            && let Err(e) = watcher.watch(common_reftable, notify::RecursiveMode::NonRecursive)
-        {
-            error!(
-                "Failed to watch common-dir reftable stack at `{}`: {e}",
-                common_reftable.display()
-            );
-            return Err(e);
+        if !common_reftable.starts_with(&self.root_git_path) && common_reftable.is_dir() {
+            watcher.watch(common_reftable, notify::RecursiveMode::NonRecursive)?;
         }
 
         Ok(())
@@ -168,16 +149,9 @@ impl WatchServer {
     /// Returns [`notify::Error`] if watcher creation or path registration fails.
     pub(super) fn place_tree_watch(&mut self) -> notify::Result<()> {
         let mut watch = Self::build_watcher()?;
-        if let Err(e) = watch
+        watch
             .watcher
-            .watch(&self.root_path, notify::RecursiveMode::NonRecursive)
-        {
-            error!(
-                "Failed to place tree watch at `{}`: {e}",
-                self.root_path.display()
-            );
-            return Err(e);
-        }
+            .watch(&self.root_path, notify::RecursiveMode::NonRecursive)?;
 
         self.tree_watch = Some(watch);
         Ok(())
