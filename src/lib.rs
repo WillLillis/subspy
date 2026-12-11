@@ -8,24 +8,24 @@ use std::borrow::Cow;
 use bitflags::bitflags;
 use indicatif::{ProgressBar, ProgressStyle};
 
-pub mod bitset;
+mod bitset;
 pub mod cli;
 pub mod connection;
-pub mod debug;
+mod debug;
 pub mod entry;
 pub mod git;
-pub mod list;
-pub mod logger;
-pub mod paint;
+mod list;
+mod logger;
+mod paint;
 pub mod proc;
-pub mod prompt;
-pub mod reindex;
-pub mod shutdown;
+mod prompt;
+mod reindex;
+mod shutdown;
 pub mod status;
-pub mod template;
+mod template;
 #[cfg(test)]
 mod test_support;
-pub mod watch;
+mod watch;
 
 pub const DOT_GITMODULES: &str = ".gitmodules";
 pub const DOT_GIT: &str = ".git";

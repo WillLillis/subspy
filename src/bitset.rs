@@ -44,17 +44,6 @@ impl BitSet {
         }
     }
 
-    /// Returns whether the bit at index `i` is set.
-    ///
-    /// # Panics
-    ///
-    /// If `i` is past the capacity of `self`.
-    #[inline]
-    #[must_use]
-    pub fn contains(&self, i: usize) -> bool {
-        self.words()[i / 64] & (1u64 << (i % 64)) != 0
-    }
-
     /// Set the bit at index `i`.
     ///
     /// # Panics
@@ -103,7 +92,6 @@ impl BitSet {
     /// and uses `trailing_zeros()` within each word to jump to set bits.
     #[inline]
     #[must_use]
-    #[expect(clippy::iter_without_into_iter, reason = "YAGNI")]
     pub fn iter(&self) -> BitSetIter<'_> {
         let data = self.words();
         BitSetIter {
@@ -146,23 +134,16 @@ mod tests {
     #[test]
     fn empty_bitset() {
         let bs = BitSet::with_capacity(64);
-        assert!(!bs.contains(0));
-        assert!(!bs.contains(63));
         assert!(bs.iter().next().is_none());
     }
 
     #[test]
-    fn insert_and_contains() {
+    fn insert_sets_bits() {
         let mut bs = BitSet::with_capacity(256);
         bs.insert(0);
         bs.insert(42);
         bs.insert(255);
-        assert!(bs.contains(0));
-        assert!(bs.contains(42));
-        assert!(bs.contains(255));
-        assert!(!bs.contains(1));
-        assert!(!bs.contains(41));
-        assert!(!bs.contains(128));
+        assert_eq!(bs.iter().collect::<Vec<_>>(), [0, 42, 255]);
     }
 
     #[test]
@@ -171,7 +152,7 @@ mod tests {
         bs.insert(10);
         assert!(bs.remove(10));
         assert!(!bs.remove(10));
-        assert!(!bs.contains(10));
+        assert!(bs.iter().next().is_none());
     }
 
     #[test]
@@ -180,8 +161,6 @@ mod tests {
         bs.insert(5);
         bs.insert(100);
         bs.clear_and_resize(128);
-        assert!(!bs.contains(5));
-        assert!(!bs.contains(100));
         assert!(bs.iter().next().is_none());
     }
 
@@ -190,10 +169,9 @@ mod tests {
         let mut bs = BitSet::with_capacity(64);
         bs.insert(10);
         bs.clear_and_resize(1024);
-        assert!(!bs.contains(10));
         // Should be able to use indices in the new range
         bs.insert(900);
-        assert!(bs.contains(900));
+        assert_eq!(bs.iter().collect::<Vec<_>>(), [900]);
     }
 
     #[test]
@@ -216,12 +194,7 @@ mod tests {
         bs.insert(64); // first bit of word 1
         bs.insert(127); // last bit of word 1
         bs.insert(128); // first bit of word 2
-        assert!(bs.contains(63));
-        assert!(bs.contains(64));
-        assert!(bs.contains(127));
-        assert!(bs.contains(128));
-        assert!(!bs.contains(62));
-        assert!(!bs.contains(65));
+        assert_eq!(bs.iter().collect::<Vec<_>>(), [63, 64, 127, 128]);
     }
 
     #[test]
@@ -230,9 +203,6 @@ mod tests {
         let mut bs = BitSet::with_capacity(1024);
         bs.insert(600);
         bs.insert(999);
-        assert!(bs.contains(600));
-        assert!(bs.contains(999));
-        assert!(!bs.contains(601));
         let indices: Vec<usize> = bs.iter().collect();
         assert_eq!(indices, vec![600, 999]);
     }
@@ -243,8 +213,7 @@ mod tests {
         bs.insert(600);
         // Shrink back to inline range
         bs.clear_and_resize(256);
-        assert!(!bs.contains(5));
         bs.insert(5);
-        assert!(bs.contains(5));
+        assert_eq!(bs.iter().collect::<Vec<_>>(), [5]);
     }
 }

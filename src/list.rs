@@ -27,8 +27,6 @@ pub enum ListError {
     #[error(transparent)]
     Git(#[from] git2::Error),
     #[error(transparent)]
-    Substatus(#[from] substatus::SubstatusError),
-    #[error(transparent)]
     Source(#[from] SourceError),
     #[error(transparent)]
     Template(#[from] TemplateError),

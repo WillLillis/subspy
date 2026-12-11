@@ -6,9 +6,8 @@ use thiserror::Error;
 
 use crate::{
     connection::{
-        IpcError, IpcStream, ServerMessage, client::request_shutdown, discover_ipc_endpoints,
-        ipc_connect, ipc_socket_path, peer_pid, server_not_started, set_recv_timeout,
-        uses_filesystem_sockets,
+        IpcStream, ServerMessage, client::request_shutdown, discover_ipc_endpoints, ipc_connect,
+        ipc_socket_path, peer_pid, server_not_started, set_recv_timeout, uses_filesystem_sockets,
     },
     proc::{Pid, terminate_process},
 };
@@ -17,8 +16,6 @@ pub type ShutdownResult<T> = Result<T, ShutdownError>;
 
 #[derive(Debug, Error)]
 pub enum ShutdownError {
-    #[error(transparent)]
-    Ipc(#[from] IpcError),
     #[error("could not enumerate watch server sockets: {0}")]
     Discovery(#[source] std::io::Error),
     #[error("{failed} watch server(s) could not be stopped")]
