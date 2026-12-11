@@ -9,13 +9,12 @@
 use std::{ffi::OsString, fmt::Display, io, process::ExitCode};
 
 use clap::{Command, FromArgMatches as _, Subcommand as _};
-use etcetera::BaseStrategy as _;
-use flexi_logger::{FileSpec, Logger, WriteMode};
 use log::{error, info};
 
 use crate::{
     cli::{Commands, LogLevel, RunResult},
     git::configure_git2,
+    logger::{install_file_logger, install_stderr_logger},
     paint::{Paint, RED},
 };
 
@@ -148,14 +147,7 @@ fn pin_malloc_trim_threshold() {
 /// a startup error and leave the spawning client without a server.
 fn setup_logging(command: &Commands) {
     if let Commands::Start(start) = command {
-        if let Ok(base) = etcetera::choose_base_strategy() {
-            let mut log_file_dir = base.cache_dir();
-            log_file_dir.push("subspy");
-            let _ = Logger::with(start.log_level.unwrap_or(LogLevel::Info))
-                .log_to_file(FileSpec::default().directory(log_file_dir))
-                .write_mode(WriteMode::BufferAndFlush)
-                .start();
-        }
+        let _ = install_file_logger(start.log_level.unwrap_or(LogLevel::Info).into());
 
         let default_panic_hook = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
@@ -173,7 +165,7 @@ fn setup_logging(command: &Commands) {
 /// Sends warnings and errors to stderr, as every command but the watch server
 /// does. Best-effort: a logger that fails to start leaves logging off.
 pub fn install_subspy_client_logger() {
-    let _ = Logger::with(LogLevel::Warn).log_to_stderr().start();
+    let _ = install_stderr_logger(LogLevel::Warn.into());
 }
 
 #[cfg(test)]

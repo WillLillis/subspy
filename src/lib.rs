@@ -15,6 +15,7 @@ pub mod debug;
 pub mod entry;
 pub mod git;
 pub mod list;
+pub mod logger;
 pub mod paint;
 pub mod proc;
 pub mod prompt;
