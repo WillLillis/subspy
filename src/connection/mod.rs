@@ -26,7 +26,7 @@ pub use protocol::{ClientMessage, DebugState, RequestError, ResponseError, Serve
 pub use transport::{
     IpcListener, IpcStream, cleanup_socket, create_listener, encode_and_write, ipc_connect,
     ipc_socket_path, peer_pid, read_full_message, read_full_message_fixed, server_not_started,
-    set_recv_timeout, uses_filesystem_sockets, write_full_message_fixed,
+    uses_filesystem_sockets, write_full_message_fixed,
 };
 pub use wire::{Malformed, Sink, Wire};
 

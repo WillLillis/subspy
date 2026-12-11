@@ -7,7 +7,7 @@ use thiserror::Error;
 use crate::{
     connection::{
         IpcStream, ServerMessage, client::request_shutdown, discover_ipc_endpoints, ipc_connect,
-        ipc_socket_path, peer_pid, server_not_started, set_recv_timeout, uses_filesystem_sockets,
+        ipc_socket_path, peer_pid, server_not_started, uses_filesystem_sockets,
     },
     proc::{Pid, terminate_process},
 };
@@ -142,7 +142,7 @@ fn stop_connected_endpoint(endpoint: &OsStr, conn: IpcStream) -> Result<Stopped,
 
     let pid = peer_pid(&conn);
 
-    let response = match set_recv_timeout(&conn, Some(ACK_TIMEOUT)) {
+    let response = match conn.set_read_timeout(Some(ACK_TIMEOUT)) {
         Ok(()) => request_shutdown(conn),
         Err(e) => Err(e.into()),
     };

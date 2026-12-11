@@ -14,7 +14,7 @@ use crate::{
     StatusSummary,
     connection::{
         ClientMessage, ServerMessage, Wire as _, ipc_connect, ipc_socket_path, read_full_message,
-        server_not_started, set_recv_timeout, write_full_message_fixed,
+        server_not_started, write_full_message_fixed,
     },
     git::path::GitPath,
     status::StatusSource,
@@ -137,7 +137,7 @@ fn try_get_statuses(
     // deadline check prevents another read after the budget expires, so only the
     // current read can overrun it.
     let remaining = deadline.saturating_duration_since(Instant::now());
-    set_recv_timeout(conn.get_ref(), Some(remaining)).ok()?;
+    conn.get_ref().set_read_timeout(Some(remaining)).ok()?;
 
     let mut buffer = Vec::with_capacity(4096);
     let result = loop {
@@ -160,7 +160,7 @@ fn try_get_statuses(
         }
     };
 
-    let _ = set_recv_timeout(conn.get_ref(), None);
+    let _ = conn.get_ref().set_read_timeout(None);
     result
 }
 
