@@ -30,8 +30,6 @@ use std::{
 
 use rustc_hash::FxHashMap;
 
-#[cfg(not(target_os = "windows"))]
-use interprocess::local_socket::traits::ListenerExt as _;
 use log::error;
 
 #[cfg(target_os = "windows")]

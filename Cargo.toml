@@ -80,9 +80,6 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Threading",
 ] }
 
-[target.'cfg(not(target_os = "windows"))'.dependencies]
-interprocess = "2.2.3"
-
 [dev-dependencies]
 pretty_assertions = "1"
 rstest = "0.26.1"

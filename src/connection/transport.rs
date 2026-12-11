@@ -6,13 +6,13 @@ use std::{
     ffi::{OsStr, OsString},
     io::{BufReader, Read, Write as _},
     path::Path,
-    time::Duration,
+};
+#[cfg(not(target_os = "windows"))]
+use std::{
+    os::unix::net::{SocketAddr, UnixListener},
+    path::PathBuf,
 };
 
-#[cfg(not(target_os = "windows"))]
-use interprocess::local_socket::{
-    GenericFilePath, GenericNamespaced, ListenerOptions, Name, ToFsName as _, ToNsName as _,
-};
 use rustc_hash::FxHasher;
 
 use super::{IpcError, IpcResult, Sink, Wire};
@@ -21,25 +21,39 @@ use crate::proc::Pid;
 pub(super) const SOCKET_NAME_PREFIX: &str = "subspy-";
 pub(super) const SOCKET_NAME_SUFFIX: &str = ".sock";
 
-// Platform-specific IPC stream and listener types.
-//
-// On Unix, we use interprocess's local sockets (Unix domain sockets).
-// On Windows, interprocess only supports named pipes, which lack native
-// read timeouts (SO_RCVTIMEO). We use uds_windows instead, which provides
-// AF_UNIX sockets with full timeout support.
-//
-// Once std gains Unix domain socket support on Windows (rust-lang/rust#56533),
-// interprocess can adopt it (kotauskas/interprocess#45) and we can drop
-// uds_windows in favor of a single interprocess backend on all platforms.
+// IPC runs over Unix domain sockets: std's on Unix, and uds_windows' AF_UNIX
+// sockets on Windows until std supports them there (rust-lang/rust#56533).
 #[cfg(not(target_os = "windows"))]
-pub type IpcStream = interprocess::local_socket::Stream;
+pub type IpcStream = std::os::unix::net::UnixStream;
 #[cfg(target_os = "windows")]
 pub type IpcStream = uds_windows::UnixStream;
 
+/// A listening socket that removes its socket file, if any, when dropped.
 #[cfg(not(target_os = "windows"))]
-pub type IpcListener = interprocess::local_socket::Listener;
+pub struct IpcListener {
+    listener: UnixListener,
+    /// The socket file. Abstract sockets have none.
+    path: Option<PathBuf>,
+}
 #[cfg(target_os = "windows")]
 pub type IpcListener = uds_windows::UnixListener;
+
+#[cfg(not(target_os = "windows"))]
+impl IpcListener {
+    /// Iterates over incoming connections.
+    pub fn incoming(&self) -> std::os::unix::net::Incoming<'_> {
+        self.listener.incoming()
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+impl Drop for IpcListener {
+    fn drop(&mut self) {
+        if let Some(path) = &self.path {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
 
 /// Whether IPC uses filesystem sockets that need manual cleanup.
 ///
@@ -75,27 +89,6 @@ pub fn server_not_started(error: &std::io::Error) -> bool {
             | std::io::ErrorKind::ConnectionReset
             | std::io::ErrorKind::ConnectionAborted
     )
-}
-
-/// Sets the receive timeout on the IPC stream.
-///
-/// # Errors
-///
-/// Returns `std::io::Error` if the timeout cannot be set.
-#[cfg(not(target_os = "windows"))]
-pub fn set_recv_timeout(stream: &IpcStream, timeout: Option<Duration>) -> std::io::Result<()> {
-    use interprocess::local_socket::traits::Stream as _;
-    stream.set_recv_timeout(timeout)
-}
-
-/// Sets the receive timeout on the IPC stream.
-///
-/// # Errors
-///
-/// Returns `std::io::Error` if the timeout cannot be set.
-#[cfg(target_os = "windows")]
-pub fn set_recv_timeout(stream: &IpcStream, timeout: Option<Duration>) -> std::io::Result<()> {
-    stream.set_read_timeout(timeout)
 }
 
 /// Size of the LE u32 length prefix prepended to every IPC message.
@@ -212,7 +205,7 @@ where
 /// Reads from `conn` into `buffer` expecting the message length as a LE u32 first.
 ///
 /// The caller is responsible for setting any socket timeout via
-/// [`set_recv_timeout`] before calling this function.
+/// `set_read_timeout` before calling this function.
 ///
 /// # Errors
 ///
@@ -255,13 +248,22 @@ fn socket_name(hash: u64) -> String {
     format!("{SOCKET_NAME_PREFIX}{hash}{SOCKET_NAME_SUFFIX}")
 }
 
-/// Converts a socket path string into an `interprocess` `Name`.
+/// The address of the socket at `sock_path`: an abstract name on Linux and
+/// Android, a socket file elsewhere.
 #[cfg(not(target_os = "windows"))]
-fn ipc_name(sock_path: &OsStr) -> std::io::Result<Name<'_>> {
-    if uses_filesystem_sockets() {
-        sock_path.to_fs_name::<GenericFilePath>()
-    } else {
-        sock_path.to_ns_name::<GenericNamespaced>()
+fn socket_addr(sock_path: &OsStr) -> std::io::Result<SocketAddr> {
+    #[cfg(target_os = "android")]
+    use std::os::android::net::SocketAddrExt as _;
+    #[cfg(target_os = "linux")]
+    use std::os::linux::net::SocketAddrExt as _;
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        SocketAddr::from_abstract_name(sock_path.as_encoded_bytes())
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        SocketAddr::from_pathname(sock_path)
     }
 }
 
@@ -274,9 +276,7 @@ fn ipc_name(sock_path: &OsStr) -> std::io::Result<Name<'_>> {
 pub fn ipc_connect(sock_path: &OsStr) -> std::io::Result<IpcStream> {
     #[cfg(not(target_os = "windows"))]
     {
-        use interprocess::local_socket::traits::Stream as _;
-        let name = ipc_name(sock_path)?;
-        IpcStream::connect(name)
+        IpcStream::connect_addr(&socket_addr(sock_path)?)
     }
     #[cfg(target_os = "windows")]
     {
@@ -284,16 +284,43 @@ pub fn ipc_connect(sock_path: &OsStr) -> std::io::Result<IpcStream> {
     }
 }
 
-/// Returns the ID of the process at the other end of `stream`, or `None` if the
-/// platform does not report it.
+/// Returns the ID of the process at the other end of `stream`, or `None` if it
+/// is outside this process's PID namespace.
 ///
 /// # Errors
 ///
-/// Returns [`std::io::Error`] if reading the peer's credentials fails.
-#[cfg(all(unix, not(target_os = "macos")))]
+/// Returns [`std::io::Error`] if `getsockopt(SO_PEERCRED)` fails.
+///
+/// # Panics
+///
+/// Panics if `getsockopt(SO_PEERCRED)` does not return a whole `ucred`.
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub fn peer_pid(stream: &IpcStream) -> std::io::Result<Option<Pid>> {
-    use interprocess::local_socket::traits::StreamCommon as _;
-    Ok(stream.peer_creds()?.pid())
+    use std::os::fd::AsRawFd as _;
+
+    let mut cred = libc::ucred {
+        pid: 0,
+        uid: 0,
+        gid: 0,
+    };
+    let mut len = size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: `cred` and `len` describe a writable `ucred`, which is what
+    // `SO_PEERCRED` writes.
+    let ret = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&raw mut cred).cast(),
+            &raw mut len,
+        )
+    };
+    if ret == -1 {
+        return Err(std::io::Error::last_os_error());
+    }
+    assert_eq!(len as usize, size_of::<libc::ucred>());
+    // The kernel reports 0 for a peer outside this PID namespace.
+    Ok((cred.pid != 0).then_some(cred.pid))
 }
 
 /// Returns the ID of the process at the other end of `stream`.
@@ -309,14 +336,13 @@ pub fn peer_pid(stream: &IpcStream) -> std::io::Result<Option<Pid>> {
 pub fn peer_pid(stream: &IpcStream) -> std::io::Result<Option<Pid>> {
     use std::os::fd::AsRawFd as _;
 
-    let IpcStream::UdSocket(stream) = stream;
     let mut pid: Pid = 0;
     let mut len = size_of::<Pid>() as libc::socklen_t;
     // SAFETY: `pid` and `len` describe a writable `pid_t`, which is what
     // `LOCAL_PEERPID` writes.
     let ret = unsafe {
         libc::getsockopt(
-            stream.inner().as_raw_fd(),
+            stream.as_raw_fd(),
             libc::SOL_LOCAL,
             libc::LOCAL_PEERPID,
             (&raw mut pid).cast(),
@@ -328,6 +354,21 @@ pub fn peer_pid(stream: &IpcStream) -> std::io::Result<Option<Pid>> {
     }
     assert_eq!(len as usize, size_of::<Pid>());
     Ok(Some(pid))
+}
+
+/// Returns `None`, as this platform does not report the peer's process ID.
+///
+/// # Errors
+///
+/// Never fails.
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "windows"
+)))]
+pub const fn peer_pid(_stream: &IpcStream) -> std::io::Result<Option<Pid>> {
+    Ok(None)
 }
 
 /// Returns the ID of the process at the other end of `stream`.
@@ -383,44 +424,34 @@ pub fn peer_pid(stream: &IpcStream) -> std::io::Result<Option<Pid>> {
 /// [`IpcError::IO`] if the listener cannot be created.
 pub fn create_listener(root_dir: &Path) -> IpcResult<IpcListener> {
     let sock_path = ipc_socket_path(root_dir);
+    match bind(&sock_path) {
+        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+            if uses_filesystem_sockets()
+                && ipc_connect(&sock_path).is_err_and(|error| server_not_started(&error))
+                && std::fs::remove_file(&sock_path).is_ok()
+            {
+                Ok(bind(&sock_path)?)
+            } else {
+                Err(IpcError::SocketInUse(root_dir.to_path_buf()))
+            }
+        }
+        result => Ok(result?),
+    }
+}
 
-    #[cfg(not(target_os = "windows"))]
-    {
-        let name = ipc_name(&sock_path)?;
-        let opts = ListenerOptions::new().name(name);
-        match opts.create_sync() {
-            Ok(listener) => Ok(listener),
-            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
-                if uses_filesystem_sockets()
-                    && ipc_connect(&sock_path).is_err_and(|error| server_not_started(&error))
-                    && std::fs::remove_file(&sock_path).is_ok()
-                {
-                    let name = ipc_name(&sock_path)?;
-                    Ok(ListenerOptions::new().name(name).create_sync()?)
-                } else {
-                    Err(IpcError::SocketInUse(root_dir.to_path_buf()))
-                }
-            }
-            Err(e) => Err(e.into()),
-        }
-    }
-    #[cfg(target_os = "windows")]
-    {
-        match uds_windows::UnixListener::bind(&sock_path) {
-            Ok(listener) => Ok(listener),
-            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
-                if uses_filesystem_sockets()
-                    && ipc_connect(&sock_path).is_err_and(|error| server_not_started(&error))
-                    && std::fs::remove_file(&sock_path).is_ok()
-                {
-                    Ok(uds_windows::UnixListener::bind(&sock_path)?)
-                } else {
-                    Err(IpcError::SocketInUse(root_dir.to_path_buf()))
-                }
-            }
-            Err(e) => Err(e.into()),
-        }
-    }
+/// Listens on the socket at `sock_path`.
+#[cfg(not(target_os = "windows"))]
+fn bind(sock_path: &OsStr) -> std::io::Result<IpcListener> {
+    Ok(IpcListener {
+        listener: UnixListener::bind_addr(&socket_addr(sock_path)?)?,
+        path: uses_filesystem_sockets().then(|| PathBuf::from(sock_path)),
+    })
+}
+
+/// Listens on the socket at `sock_path`.
+#[cfg(target_os = "windows")]
+fn bind(sock_path: &OsStr) -> std::io::Result<IpcListener> {
+    uds_windows::UnixListener::bind(sock_path)
 }
 
 /// Removes the socket file for `root_dir` if it exists on the filesystem.
